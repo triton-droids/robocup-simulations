@@ -28,7 +28,8 @@ What must hold, and why:
 - Stance gate: the re-step command follows its schedule; a robot standing
   in its default pose is within tolerance of the clip's first stance; a
   failed check re-steps (0.4 m/s, kick postponed) instead of kicking, and
-  after MAX_RESTEPS the kick starts anyway.
+  after MAX_RESTEPS the kick starts anyway. K1KickPolicy (plain MuJoCo) runs
+  the same sequence itself after request_kick().
 """
 
 from __future__ import annotations
@@ -514,6 +515,41 @@ class StanceGateTest(unittest.TestCase):
                 self.assertTrue((task.resteps == stance_gate.MAX_RESTEPS).all())
         finally:
             env.close()
+
+    def test_policy_runs_the_kick_sequence(self):
+        """K1KickPolicy (plain MuJoCo): request_kick -> settle -> gate -> kick,
+        with re-steps when the gate fails, the caller's command ignored."""
+        import k1_walk as K
+        from k1_contract import KICK_POLICY
+
+        model, data = K.make_sim(ball=True)
+        policy = K.K1KickPolicy(str(KICK_POLICY))
+        policy.physical_ball = False
+
+        def run(n, cmd=(1.0, 0.0, 0.0)):
+            for _ in range(n):
+                K.pd_step(model, data, policy.step(data, cmd))
+
+        K.reset_robot(model, data)
+        policy.request_kick(model, data, settle=0.1)  # 5 steps
+        run(5)
+        self.assertEqual(policy.phase, "settle")
+        run(1)  # the check: standing in the default pose passes
+        self.assertEqual((policy.phase, policy.resteps), ("kick", 0))
+        self.assertTrue(policy.kicking and policy.busy)
+
+        K.reset_robot(model, data)
+        policy.reset()
+        restep = round(stance_gate.RESTEP_TOTAL_S / K.POLICY_DT)
+        with mock.patch.object(stance_gate, "STANCE_TOL", -1.0), mock.patch.object(stance_gate, "MAX_RESTEPS", 1):
+            policy.request_kick(model, data, settle=0.0)
+            run(1)
+            self.assertEqual((policy.phase, policy.resteps), ("restep", 1))
+            run(restep)  # the re-step, then standing
+            self.assertEqual(policy.phase, "settle")
+            run(1)  # out of re-steps: kicks anyway
+            self.assertEqual(policy.phase, "kick")
+        self.assertIn("re-step 1", " ".join(policy.events()))
 
 
 if __name__ == "__main__":
