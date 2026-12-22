@@ -18,6 +18,8 @@ was trained with a size 1 ball on a flat floor.
 | `policies/k1_kick_v1.pt`, `*_critic*.pt` | The first kick (clip `kick_R_p000_t01`) and the critics training starts from | ours |
 | `policies/bhuman/*.onnx` | B-Human's K1 walk and kicks (RoboCup 2026), to compare with ours | B-Human (their license), see `policies/bhuman/UPSTREAM.txt` |
 | `bhuman_k1.py` | Runs B-Human's networks in MuJoCo, fed as their robot code feeds them | ours, from B-Human's `WalkingEngine.cpp` |
+| `deploy_sim.py` | Rehearses a `booster_deploy` task in MuJoCo, headless, with the robot's code path | ours |
+| `walk_robustness.py` | Booster's walk against B-Human's under latency, friction, mass, gain, push and sensor errors | ours |
 | `k1_contract.py` | The policy contract: joint order, default pose, gains, scales | ours, from `booster_deploy` |
 | `k1_walk.py` | Runs `k1_walk.pt` in MuJoCo with no dependency on `booster_deploy` | ours |
 | `k1_export.py` | Exports a kick policy and its clip for the robot (TorchScript + npz, no mjlab needed) | ours |
@@ -358,6 +360,25 @@ PYTHONPATH=booster mjlab/.venv/bin/python -m k1_mjlab.scripts.kick_table --polic
 PYTHONPATH=booster mjlab/.venv/bin/python -m k1_mjlab.scripts.kick_table --sim mujoco --ball \
     --stance-gate --out runs/kick_table/k1_kick_mujoco_ball
 ```
+
+## Rehearse a deployment in MuJoCo
+
+`deploy_sim.py` runs a `booster_deploy` task headless, through the same
+controller and policy code the robot runs, from a command schedule.
+`--handover` is the robot's start: Booster's `k1_walk` stands the robot with a
+zero command, then the task takes over (the A button). Run it on every task
+before it goes on the robot:
+
+```bash
+PYTHONPATH=booster mjlab/.venv/bin/python booster/deploy_sim.py --list
+PYTHONPATH=booster mjlab/.venv/bin/python booster/deploy_sim.py --task k1_bhuman_walk --handover \
+    --video runs/deploy/k1_bhuman_walk.mp4
+```
+
+`k1_bhuman_walk` is B-Human's walk ported to our fork
+(`booster_deploy/tasks/bhuman/`): their gains, stand pose and command limits
+(1.0 m/s forward, 0.5 back and sideways, 120 deg/s), arms held still. On the
+robot: `python scripts/deploy.py --task k1_bhuman_walk` from `booster_deploy`.
 
 ## Kick clips
 
