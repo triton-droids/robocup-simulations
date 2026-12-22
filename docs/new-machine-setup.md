@@ -84,13 +84,19 @@ Ethernet adapter a fixed address: `192.168.10.10`, netmask `255.255.255.0`, gate
 been set yet.
 
 - macOS (needs an admin password; find the adapter's name with
-  `networksetup -listallhardwareports`, e.g. `AX88179A` for a USB adapter):
+  `networksetup -listallhardwareports`, e.g. `AX88179A` for a USB adapter). Give it the
+  address with no router, and keep Wi-Fi first in the service order; otherwise macOS sends
+  internet traffic down the robot cable and the internet drops whenever the robot is plugged in
+  (list your services with `networksetup -listallnetworkservices` and name them all):
 
   ```bash
-  sudo networksetup -setmanual "<adapter name>" 192.168.10.10 255.255.255.0 192.168.10.1
+  sudo networksetup -setmanual "<adapter name>" 192.168.10.10 255.255.255.0
+  sudo networksetup -ordernetworkservices "Wi-Fi" "<adapter name>" <the other services...>
   ```
 
-  To undo: `sudo networksetup -setdhcp "<adapter name>"`.
+  Check: `route -n get default` names the Wi-Fi interface (`en0`), and the robot answers
+  `ping`. To undo: `sudo networksetup -setdhcp "<adapter name>"`. In zsh, don't paste
+  commands with `# comments` on the same line: zsh treats them as arguments.
 - Linux: `sudo ip addr add 192.168.10.10/24 dev <interface>` (find it with `ip link`).
 
 Then:
@@ -106,12 +112,22 @@ without the password. Never commit a password or key to this repository.
 **Wi-Fi:** the Booster app puts the robot on a Wi-Fi network and shows its IP; then
 `ssh booster@<that IP>`.
 
-On the robot, `booster-cli launch -c status` (also `start`, `stop`, `restart`) controls
-Booster's service.
+On the robot, `booster-cli` (firmware 1.9) has `info`, `robot_info`, `upgrade`, `log` and
+`upload_log`; the firmware history is in `/opt/booster/version.txt` (latest entry last).
+Booster's services run under systemd (`booster-daemon`, `booster-update-engine`,
+`joystick_ros2`).
+
+Our K1 (checked 2026-12-22): "Booster K1_346", K1 Geek; firmware 1.9.0.6; Ubuntu 22.04
+aarch64 on a Qualcomm QCS8550 (6 cores, 10 GB RAM). No NVIDIA GPU: no CUDA or TensorRT,
+ONNX Runtime has the CPU provider only, so perception must run on the CPU or Qualcomm's
+NPU tools. Python 3.10 with torch 2.9 (CPU) and onnxruntime 1.23 preinstalled; ROS 2 Humble.
+Cameras: `/dev/video32`, `/dev/video33`. Its clock has no time sync (an hour off).
+`~/Workspace` holds other people's repos (another `booster_deploy` fork among them): leave
+them; ours goes to `~/booster_deploy`.
 
 ## 5. Deploy to the robot
 
-Firmware first: `booster_deploy` needs **1.7.2 or newer**. (B-Human's own robot code needs
+Firmware first: `booster_deploy` needs **1.7.2 or newer** (ours has 1.9.0.6). (B-Human's own robot code needs
 exactly 1.7.1; we run their networks through our fork instead.)
 
 From this repository, copy the fork to the robot, then set it up there once:
