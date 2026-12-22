@@ -1,0 +1,37 @@
+schema_version: 6
+# Antioch project for the Booster K1 work in booster/ (mjlab training and the
+# kick_table scenario) on a cloud GPU; booster/README.md, "Antioch".
+# The id is the immutable identity Antioch sessions use; keep it. (The K1 work
+# used to run in triton-droids/embedded's project, embedded-humanoid.)
+id: "robocup-simulations-246196e1309c4525916fbdc849f752f5"
+name: "robocup-simulations"
+# Training runs as commands (`antioch service exec`); evaluations are
+# scenarios (booster/scenarios, e.g. `antioch scenario run kick_table`).
+scenario_paths: ["booster/scenarios"]
+
+services:
+  sim:
+    # The image adds mjlab at the pinned revision (/opt/mjlab, $MJLAB_PYTHON) to
+    # Antioch's base engine; see antioch/Dockerfile.
+    build:
+      context: antioch
+      dockerfile: Dockerfile
+    resources:
+      gpu: rtx-pro-6000
+    environment:
+      # Antioch replaces PYTHONPATH at run time for `service exec` and `service
+      # shell`, so every command exports it itself (booster/README.md, "Antioch").
+      PYTHONPATH: /workspace/project/booster
+    # Copied into the session before every command, and kept in sync while one is
+    # attached. Only booster/ (model, policies, clips, k1_mjlab; the
+    # booster_deploy submodule is not needed for training). Nothing is copied
+    # back: fetch results with `antioch service cp`.
+    sync:
+      - source: booster
+        target: /workspace/project/booster
+        exclude: ["**/__pycache__/**", ".venv/**", "booster_deploy/**", "runs/**", "logs/**"]
+    ports:
+      # TensorBoard: `antioch service ports --bind sim.tensorboard=127.0.0.1:6006 --serve`
+      - name: tensorboard
+        port: 6006
+        direction: client-to-service

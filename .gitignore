@@ -11,3 +11,11 @@ __pycache__/
 *.pyc
 .DS_Store
 /robocup_rl/experiments/*/output/
+# booster/ (Booster K1, mjlab): the mjlab checkout its commands use, its outputs
+# (it runs from the repo root, see CLAUDE.md), and Antioch's local state.
+/mjlab/
+/runs/
+/logs/
+/booster/.venv/
+MUJOCO_LOG.TXT
+.antioch/

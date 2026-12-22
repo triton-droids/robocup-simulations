@@ -1,10 +1,21 @@
 # robocup-simulations
 
-Simulation and policy training for Triton Droids' RoboCup humanoids (the team's own robot
-and the Booster K1), built on
-[NVIDIA ProtoMotions](https://github.com/NVlabs/ProtoMotions). ProtoMotions and the
-IsaacLab revision it is tested against are vendored as git subtrees under `third-party/`,
-so a clone of this repo is everything you need.
+Simulation, policy training and robot deployment for Triton Droids' RoboCup humanoids (the
+team's own robot and the Booster K1). The goal is to qualify for the RoboCup 2027 Humanoid
+Soccer League with the K1: see [docs/robocup-2027-qualification.md](docs/robocup-2027-qualification.md)
+for the deadlines, the application and where the K1 stands.
+
+Two training stacks live here side by side:
+
+- [NVIDIA ProtoMotions](https://github.com/NVlabs/ProtoMotions) (`robocup_rl/`, Newton and
+  IsaacLab on the GPU). ProtoMotions and the IsaacLab revision it is tested against are
+  vendored as git subtrees under `third-party/`.
+- mjlab (`booster/`): the K1 kick, trained on top of Booster's own walking policy, and the
+  code that runs it on the robot. Its setup and commands are in
+  [booster/README.md](booster/README.md).
+
+Clone with the submodule: `git clone --recurse-submodules`, or in an existing clone
+`git submodule update --init`.
 
 Before touching anything under `third-party/`, read [docs/protomotions.md](docs/protomotions.md).
 
@@ -16,6 +27,10 @@ Before touching anything under `third-party/`, read [docs/protomotions.md](docs/
 | `robocup_rl/`             | Our package: robot configs and one directory per experiment, each holding its own `results/`. Installed editable by `uv sync`; registers robots with ProtoMotions via entry points. |
 | `tests/`                  | `pytest` smoke tests (needs the `dev` extra).                                                     |
 | `third-party/`            | Vendored ProtoMotions and IsaacLab subtrees. Owner approval needed for edits.                      |
+| `booster/`                | Booster K1 with mjlab: Booster's walk policy, our kick (training, policies, clips) and the policy contract for the robot. See `booster/README.md`. |
+| `booster/booster_deploy/` | Submodule: our fork of Booster's deployment code (`triton-droids/booster_deploy`, branch `k1-kick`). Runs policies on the robot and in MuJoCo. |
+| `antioch.yaml`, `antioch/` | Antioch cloud GPU project for `booster/` (mjlab image). |
+| `docs/`                   | ProtoMotions notes, tutorials, and the RoboCup 2027 qualification checklist.                       |
 
 ## Usage
 

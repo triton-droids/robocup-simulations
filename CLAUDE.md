@@ -31,3 +31,43 @@ the GPU node.
   only, never a `#L<n>` line anchor; anchors go stale on the next edit. Later mentions in the
   same file and names inside code blocks stay plain, as do classes from pip packages (Newton's
   `SolverMuJoCo`), which have no file here.
+
+## The goal: RoboCup 2027
+
+The team's main goal is to qualify for the RoboCup 2027 Humanoid Soccer League with the
+Booster K1. Read `docs/robocup-2027-qualification.md` before planning work. Rules that shape
+the code:
+
+- The K1 plays in the Middle division: FIFA size 3 or 4 ball, artificial turf 20–30 mm, field
+  6 × 9 to 9 × 14 m. The kick currently trains on a size 1 ball on a flat floor; don't assume
+  that is the competition ball.
+- The K1 is a pre-approved standard platform. Hardware changes may cost that status: ask first.
+- Every third-party component used to play soccer is declared in the Team Description Paper.
+  When you add a dependency, model or policy from elsewhere, say so in the PR.
+- On the robot: all sensing and processing on board, a GameController client (UDP 3838/3939),
+  team messages as UDP broadcast on port 10000 + team number, ≤ 512 bytes, ≤ 12,000 per game.
+- The application video must show the physical robot playing autonomously; prefer work that
+  gets skills onto the real robot over simulation-only results.
+
+## booster/ (Booster K1, mjlab)
+
+- A separate stack from ProtoMotions: mjlab's own environment (`mjlab/.venv`, a checkout at
+  the root), `PYTHONPATH=booster`, commands run from the repo root. See `booster/README.md`.
+- Exception to "Keep the repo root clean": mjlab's tools write `logs/` (training) and `runs/`
+  (evaluations, videos, copies of Antioch runs) under the directory they run from, the root.
+  Both are git-ignored at the root. Don't move them elsewhere without updating the scripts'
+  defaults and the README commands together.
+- Two K1 setups exist and must not be mixed: `robots/booster_k1/` with the gains in
+  `robocup_rl/robots/booster_k1.py` (ProtoMotions, Booster's training-time gains), and
+  `booster/assets/K1/` with `booster/k1_contract.py` (`booster_deploy`'s walk gains, default
+  pose and observation layout). A policy runs on the robot with the setup it was trained on;
+  say which in its file or README entry.
+- `booster/k1_contract.py` is the contract with `booster_deploy`; a policy fine-tuned from
+  `k1_walk.pt` must keep it.
+- `booster/booster_deploy` is a submodule (branch `k1-kick` of our fork). Commit and push inside
+  it first, then commit the new pointer here.
+- Results (measured numbers, dates) go in commit messages, not READMEs. Policy files in
+  `booster/policies/` name their provenance in `booster/policies/UPSTREAM.txt`.
+- Anything that runs on the real robot is tested in MuJoCo first; first runs on hardware are on
+  a gantry with someone at the emergency stop.
+
