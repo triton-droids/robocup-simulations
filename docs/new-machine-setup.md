@@ -118,29 +118,34 @@ Booster's services run under systemd (`booster-daemon`, `booster-update-engine`,
 `joystick_ros2`).
 
 Our K1 (checked 2026-12-22): "Booster K1_346", K1 Geek; firmware 1.9.0.6; Ubuntu 22.04
-aarch64 on a Qualcomm QCS8550 (6 cores, 10 GB RAM). No NVIDIA GPU: no CUDA or TensorRT,
-ONNX Runtime has the CPU provider only, so perception must run on the CPU or Qualcomm's
-NPU tools. Python 3.10 with torch 2.9 (CPU) and onnxruntime 1.23 preinstalled; ROS 2 Humble.
-Cameras: `/dev/video32`, `/dev/video33`. Its clock has no time sync (an hour off).
+aarch64 on a Qualcomm QCS8550 (8 cores, 2 reserved for Booster's control loop; 10 GB RAM).
+No NVIDIA GPU: no CUDA or TensorRT; ONNX Runtime has the CPU provider only, and the NPU is
+reached through Qualcomm's QNN. No internet on the robot, and its clock is not synced.
+Everything we measured (body, cameras, compute, topics, what Booster ships, remote buttons):
+**[k1-robot-reference.md](k1-robot-reference.md)**.
+
 `~/Workspace` holds other people's repos (another `booster_deploy` fork among them): leave
-them; ours goes to `~/booster_deploy`.
+them. Ours lives in `~/triton` (below).
 
 ## 5. Deploy to the robot
 
 Firmware first: `booster_deploy` needs **1.7.2 or newer** (ours has 1.9.0.6). (B-Human's own robot code needs
 exactly 1.7.1; we run their networks through our fork instead.)
 
-From this repository, copy the fork to the robot, then set it up there once:
+Everything of ours on the robot lives in `~/triton` (delete it all with `rm -rf ~/triton`).
+The robot has no internet, so the venv reuses the robot's preinstalled packages. From this
+repository, copy the fork over, then set it up there once:
 
 ```bash
-rsync -av --exclude .git booster/booster_deploy/ booster@192.168.10.102:~/booster_deploy/
+ssh booster@192.168.10.102 'mkdir -p ~/triton/logs'
+rsync -av --delete --exclude .git booster/booster_deploy/ booster@192.168.10.102:~/triton/booster_deploy/
 ssh booster@192.168.10.102
-cd ~/booster_deploy
-python3 -m venv .venv && source .venv/bin/activate && python -m pip install -r requirements.txt
+python3 -m venv --system-site-packages ~/triton/.venv
 ```
 
-Every new shell on the robot: `source .venv/bin/activate`, then
-`source /opt/booster/BoosterRos2Interface/install/setup.bash`. Then:
+`~/triton/env.sh` (already on our K1) activates that venv, sources ROS 2 and
+`/opt/booster/BoosterRos2Interface/install/setup.bash`, and changes into
+`~/triton/booster_deploy`. Every new shell on the robot: `source ~/triton/env.sh`. Then:
 
 ```bash
 python scripts/deploy.py --list
@@ -154,6 +159,9 @@ over to the task; left stick moves, right stick turns. Keyboard in the terminal:
 
 Rules for every robot run:
 
+- Nothing else may publish `/joint_ctrl`. Another team's `k1-boxing.service` did; it is
+  disabled on our K1 (2026-12-22). Check after any firmware reinstall:
+  `systemctl is-enabled k1-boxing.service`.
 - Rehearse the exact task with `booster/deploy_sim.py --task <task> --handover` first.
 - First runs of any policy on the gantry, with someone at the e-stop.
 - Write what happened (speeds, falls, policy rate from the `METRICS policy_step` line, the
