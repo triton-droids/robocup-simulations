@@ -25,6 +25,7 @@ import argparse
 import json
 import os
 import socket
+import threading
 import time
 from pathlib import Path
 
@@ -99,16 +100,36 @@ class Recorder:
         if time.monotonic() - self.last_flush >= self.chunk_s:
             self.flush()
 
-    def flush(self) -> Path | None:
+    def flush(self, wait: bool = False) -> Path | None:
+        """Write the buffered rows to the next part file. The compression runs in a
+        background thread: done inline it held up the subscriptions for about a second every
+        part, and /low_state messages were lost (gaps up to 1.25 s in the first robot log)."""
         self.last_flush = time.monotonic()
         if not self.states and not self.commands:
+            if wait:
+                self.join()
             return None
-        data = {**stack(self.states, "state_"), **stack(self.commands, "cmd_")}
-        path = self.out_dir / f"part_{self.part:03d}.npz"
-        np.savez_compressed(path, **data)
+        states, commands = self.states, self.commands
         self.states, self.commands = [], []
+        path = self.out_dir / f"part_{self.part:03d}.npz"
         self.part += 1
+        self.join()  # one write at a time, parts in order
+
+        def write():
+            data = {**stack(states, "state_"), **stack(commands, "cmd_")}
+            np.savez_compressed(path, **data)
+
+        self._writer = threading.Thread(target=write, daemon=False)
+        self._writer.start()
+        if wait:
+            self.join()
         return path
+
+    def join(self) -> None:
+        writer = getattr(self, "_writer", None)
+        if writer is not None:
+            writer.join()
+            self._writer = None
 
 
 def load(log_dir: str | os.PathLike) -> dict:
@@ -181,7 +202,7 @@ def main() -> None:
     except KeyboardInterrupt:
         pass
     finally:
-        path = rec.flush()
+        path = rec.flush(wait=True)
         print(f"saved {rec.part} part(s) in {out}" + (f" (last {path.name})" if path else ""))
         node.destroy_node()
         if rclpy.ok():

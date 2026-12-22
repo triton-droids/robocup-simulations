@@ -34,8 +34,8 @@ class RecorderTest(unittest.TestCase):
             rec.flush()
             for k in range(3):
                 rec.on_state(fake_state(10 + k))
-            rec.flush()
-            self.assertIsNone(rec.flush())  # nothing new: no empty part
+            rec.flush(wait=True)
+            self.assertIsNone(rec.flush(wait=True))  # nothing new: no empty part
             data = record.load(tmp)
         self.assertEqual(data["state_serial_q"].shape, (8, 22))
         np.testing.assert_allclose(data["state_serial_q"][:, 3], [3, 4, 5, 6, 7, 13, 14, 15])

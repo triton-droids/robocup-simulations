@@ -89,6 +89,17 @@ class RemoteAxesTest(unittest.TestCase):
         svc._handle_axis(ABS_RX, 32767)  # right stick fully right
         self.assertAlmostEqual(abs(svc.vyaw), svc.config.max_vyaw, places=3)
 
+    def test_speed_cap_scales_the_stick(self):
+        """--max-speed / remote_max_vx: a full stick push asks for the cap, not 1 m/s."""
+        rcs = load_service({})
+        svc = rcs.RemoteControlService.__new__(rcs.RemoteControlService)
+        svc.config = rcs.JoystickConfig(max_vx=0.3, max_vy=0.3, max_vyaw=0.5)
+        svc._lock = __import__("threading").Lock()
+        svc.vx = svc.vy = svc.vyaw = 0.0
+        svc.axis_ranges = {ABS_Y: stick(), ABS_X: stick(), ABS_Z: stick()}
+        svc._handle_axis(ABS_Y, -32768)  # full forward on evdev
+        self.assertAlmostEqual(abs(svc.vx), 0.3, places=3)
+
     def test_directinput_pad_keeps_abs_z(self):
         svc = self.service({"Logitech D mode": DIRECTINPUT})
         self.assertEqual(svc.config.yaw_axis, ABS_Z)
