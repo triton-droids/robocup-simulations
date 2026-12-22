@@ -201,15 +201,28 @@ log timestamps are wrong.
 
 ## Remote controller
 
-| Who | Buttons |
-|---|---|
-| booster_deploy (our fork) | X: custom mode (Booster walk holds the stand); A: hand over to our task; left stick moves, right stick turns |
-| Booster default agent (running) | A handshake, B wave, X ultraman, Y respect, LT+DOWN lie down |
-| Soccer agent | LT+RT+B start; LT+A track ball, LT+B chase, LT+X visual kick, LT+Y power kick |
+From Booster's [Joystick Control](https://docs.booster.tech/docs/product-manual/k1/basic-operations/joystick-control/)
+and [Use Agents](https://docs.booster.tech/docs/product-manual/k1/basic-operations/agents/) pages
+(mappings change with firmware; checked against 1.9 docs on 2026-12-22). Booster joystick uses
+L1/L2/R1/R2 where Xbox has LB/LT/RB/RT. The Xbox controller must be in receiver mode, three
+lights steady.
 
-- Booster's default skills also fire on A and X. Before a run, check the default agent does not
-  act on our presses (or use the keyboard: `x`, `r`).
-- Get a remote connected and test each button with the robot on the gantry.
+| Xbox | Action |
+|---|---|
+| LT + Back | DAMP (the emergency stop; the back-panel F1 button does the same by default) |
+| LT + Start | PREP (stand) |
+| RT + A | WALK (from PREP); then left stick moves, right stick turns, D-pad turns the head |
+| LT + RT + A / B / X / Y / UP | agent: Booster / Soccer / Hi Chat (needs internet) / Dance / Lion Dance |
+| LT + UP | Get up (Booster and Soccer agents; from DAMP or PREP) |
+| A, B, X, Y | Booster agent, in WALK: handshake, wave, Ultraman, respect |
+| LT + A / B / X / Y | Soccer agent, in WALK: track ball, chase ball, kick, power kick |
+| booster_deploy | X: Custom mode (Booster's walk holds the stand); A: our task takes over |
+
+- Back panel: Power (hold 3 s on/off; wait 6 s before powering on again), STAND (PREP), WALK
+  (from PREP), F1 (DAMP by default, set in `/opt/booster/Gait/configs/K1/task_instruction.yaml`).
+- Booster's agent skills on A and X are documented as working in WALK only; booster_deploy uses
+  X and A from PREP and in CUSTOM. Check on the gantry that no skill fires.
+- PROTECT: the firmware enters it by itself on a fall or a joint limit (joints as in DAMP).
 
 ## On the robot
 

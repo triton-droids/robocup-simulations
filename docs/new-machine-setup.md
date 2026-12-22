@@ -54,7 +54,7 @@ separate stack; see the top-level [`README.md`](../README.md). Don't mix the two
 ## 3. Check that it works
 
 ```bash
-mjlab/.venv/bin/python -m unittest discover -s booster/tests        # all OK (87 on bhuman-k1)
+mjlab/.venv/bin/python -m unittest discover -s booster/tests        # all OK (89 on bhuman-k1)
 mjlab/.venv/bin/python booster/deploy_sim.py --task k1_walk --handover
 mjlab/.venv/bin/python booster/deploy_sim.py --task k1_bhuman_walk --handover
 ```
@@ -153,9 +153,29 @@ python scripts/deploy.py --task k1_walk --exit-mode damping          # Booster's
 python scripts/deploy.py --task k1_bhuman_walk --exit-mode damping   # B-Human's walk
 ```
 
-On the remote: **X** enters custom mode (Booster's walk holds the robot standing), **A** hands
-over to the task; left stick moves, right stick turns. Keyboard in the terminal: `x`, `r`,
-`w`/`s`, `a`/`d`, `q`/`e`, space to stop. Ctrl-C ends the run into the exit mode.
+Robot modes (Booster's [Modes](https://docs.booster.tech/docs/product-manual/k1/basic-operations/modes/)
+page): DAMP (limp, needs support), PREP (holds a stand, weak against pushes), WALK (Booster's
+walk), CUSTOM (our joint commands, both legs included), PROTECT (entered by itself on a fall or a
+limit; joints as in DAMP). CUSTOM can only be entered from PREP or DAMP and only left to DAMP or
+PREP. Booster recommends a hoist for all CUSTOM work.
+
+With an Xbox controller (receiver mode, three lights steady; [Joystick Control](https://docs.booster.tech/docs/product-manual/k1/basic-operations/joystick-control/)),
+robot on the gantry:
+
+| Step | How |
+|---|---|
+| Power on | hold the back-panel **Power** button 3 s (after a power-off, wait 6 s first) |
+| Stand (PREP) | **LT + Start** (or the back-panel **STAND** button) |
+| Our task | in the robot shell, start `deploy.py` (below); **X**: Custom mode, Booster's walk holds the stand (`prepare_mode` "walking"); **A**: our task takes over; left stick moves, right stick turns |
+| End the run | Ctrl-C in the terminal: the task's exit mode (`--exit-mode damping`) |
+| **Emergency** | **LT + Back** (DAMP), or the back-panel **F1** button (DAMP by default); the gantry holds it |
+| Power off | in DAMP and supported (or lying down): hold **Power** 3 s |
+
+Keyboard instead of the controller, in the `deploy.py` terminal: `x`, `r`, `w`/`s`, `a`/`d`,
+`q`/`e`, space to stop. Booster's agent skills (A handshake, X Ultraman, ...) are listed as
+working "under WALK", so pressing X and A in PREP and CUSTOM should not set them off; check that
+on the gantry. Booster documents no button for CUSTOM: booster_deploy switches modes itself.
+Don't run Booster's `bdb container kill-all`: it stops the whole firmware.
 
 Rules for every robot run:
 
