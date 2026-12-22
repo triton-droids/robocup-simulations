@@ -286,7 +286,7 @@ def _bhuman_run(job: dict) -> dict:
         _MJ[key] = (*B.make_bhuman_sim(), B.BHumanK1(job["bhuman_kick"]))
     model, data, bh = _MJ[key]
     r = B.run_kick(model, data, bh, job["vx"], job["walk_s"], job["stop_s"], job["ball_offset"],
-                   job["kick_s"], job["after_s"])
+                   job["kick_s"], job["after_s"], ankle_linkage=job.get("ankle_linkage", False))
     return {**r, "resteps": 0, "stance_error": float("nan")}
 
 
@@ -369,7 +369,8 @@ def evaluate_row_mujoco(args, fraction: float) -> dict:
     jobs = [{"policy": args.policy, "checkpoint": args.checkpoint, "vx": vx,
              "walk_s": args.walk_s + args.walk_jitter * rng.random(), "stop_s": args.stop_s,
              "after_s": args.after_s, "stance_gate": args.stance_gate, "ball": args.ball,
-             "bhuman_kick": args.bhuman_kick, "ball_offset": tuple(args.ball_offset), "kick_s": args.kick_s}
+             "bhuman_kick": args.bhuman_kick, "ball_offset": tuple(args.ball_offset), "kick_s": args.kick_s,
+             "ankle_linkage": args.ankle_linkage}
             for _ in range(args.runs_per_row)]
     with mp.get_context("spawn").Pool(args.workers) as pool:
         results = pool.map(_mujoco_run, jobs, chunksize=4)
@@ -489,6 +490,9 @@ def main() -> None:
                         "stop lands at different gait phases (0: every env stops at the same phase)")
     p.add_argument("--stance-gate", action="store_true",
                    help="re-step until the feet stand as in the clip before kicking (k1_mjlab/stance_gate.py)")
+    p.add_argument("--ankle-linkage", action="store_true",
+                   help="--policy bhuman: limit ankle torques as the real two-motor linkage does, "
+                        "at 80%% (k1_ankle.py); mjlab always does")
     p.add_argument("--video", action="store_true", help="mjlab: record env 0 of each row")
     p.add_argument("--runs-per-row", type=int, default=200, help="--sim mujoco: runs per row")
     p.add_argument("--workers", type=int, default=8, help="--sim mujoco: processes")
@@ -510,6 +514,9 @@ def main() -> None:
             p.error("--policy bhuman takes no --stance-gate, --video or --checkpoint")
         args.sim, args.ball = "mujoco", True
         args.checkpoint = f"B-Human K1_kick_{args.bhuman_kick}.onnx"
+    elif args.ankle_linkage:
+        p.error("--ankle-linkage is for --policy bhuman (mjlab always applies it; our plain-MuJoCo "
+                "kick keeps Booster's lower per-joint ankle limits)")
     if not args.checkpoint:
         from k1_contract import KICK_POLICY
 
@@ -546,7 +553,8 @@ def main() -> None:
     result = {"checkpoint": args.checkpoint, "num_envs": args.num_envs, "runs_per_row": args.runs_per_row, "walk_s": args.walk_s,
               "stop_s": args.stop_s, "after_s": args.after_s, "seed": args.seed, "ball": args.ball, "sim": args.sim,
               "stance_gate": args.stance_gate, "policy": args.policy, "ball_radius": ball_radius,
-              **({"bhuman_kick": args.bhuman_kick, "ball_offset": list(args.ball_offset), "kick_s": args.kick_s}
+              **({"bhuman_kick": args.bhuman_kick, "ball_offset": list(args.ball_offset), "kick_s": args.kick_s,
+                  "ankle_linkage": args.ankle_linkage}
                  if args.policy == "bhuman" else {}),
               "rows": rows}
     (out / "kick_table.json").write_text(json.dumps(result, indent=2))

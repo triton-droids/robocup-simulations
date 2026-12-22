@@ -366,12 +366,17 @@ def reset_robot(model: mujoco.MjModel, data: mujoco.MjData) -> None:
 
 
 def pd_step(model: mujoco.MjModel, data: mujoco.MjData, target: np.ndarray, kp: np.ndarray,
-            kd: np.ndarray) -> None:
-    """DECIMATION physics steps of joint PD, torques at the MJCF forceranges."""
+            kd: np.ndarray, ankle_linkage: bool = False) -> None:
+    """DECIMATION physics steps of joint PD, torques at the MJCF forceranges. With
+    ``ankle_linkage`` the ankle torques are then cut to what the real ankle's two drive
+    motors give at 80 % (k1_ankle.py)."""
     lo, hi = model.actuator_forcerange[:len(JOINTS)].T
+    if ankle_linkage:
+        from k1_ankle import limit_torques
     for _ in range(DECIMATION):
         q, qd = data.qpos[7:NQ], data.qvel[6:NV]
-        data.ctrl[:len(JOINTS)] = np.clip(kp * (target - q) - kd * qd, lo, hi)
+        tau = np.clip(kp * (target - q) - kd * qd, lo, hi)
+        data.ctrl[:len(JOINTS)] = limit_torques(tau, q) if ankle_linkage else tau
         mujoco.mj_step(model, data)
 
 
@@ -382,7 +387,7 @@ def down(data: mujoco.MjData) -> bool:
 
 def run_kick(model: mujoco.MjModel, data: mujoco.MjData, bh: BHumanK1, vx: float, walk_s: float,
              stop_s: float, ball_offset=(0.5, 0.0), kick_s: float = 6.0, after_s: float = 1.0,
-             on_step=None) -> dict:
+             on_step=None, ankle_linkage: bool = False) -> dict:
     """Walk at vx for walk_s, command 0 for stop_s, then a ball appears at
     ball_offset (robot frame, m) and the robot walks to it and kicks it
     straight ahead (its heading then). The kick ends after_s after the ball
@@ -390,7 +395,8 @@ def run_kick(model: mujoco.MjModel, data: mujoco.MjData, bh: BHumanK1, vx: float
 
     Returns fell, speed_at_kick (m/s), hit (the ball moved > 1 cm),
     time_to_hit (s), ball_speed (peak horizontal, m/s) and dir_error_deg
-    (|ball travel vs the kick direction|; nan if it moved under 5 cm)."""
+    (|ball travel vs the kick direction|; nan if it moved under 5 cm). ``ankle_linkage``:
+    see pd_step."""
     reset_robot(model, data)
     bh.reset()
     nan = float("nan")
@@ -398,7 +404,7 @@ def run_kick(model: mujoco.MjModel, data: mujoco.MjData, bh: BHumanK1, vx: float
               "dir_error_deg": nan}
 
     def tick(cmd=(0.0, 0.0, 0.0), ball=None) -> bool:
-        pd_step(model, data, *bh.step(model, data, cmd, ball))
+        pd_step(model, data, *bh.step(model, data, cmd, ball), ankle_linkage=ankle_linkage)
         if on_step is not None:
             on_step()
         return down(data)

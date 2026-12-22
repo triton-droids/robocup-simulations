@@ -54,7 +54,7 @@ separate stack; see the top-level [`README.md`](../README.md). Don't mix the two
 ## 3. Check that it works
 
 ```bash
-mjlab/.venv/bin/python -m unittest discover -s booster/tests        # all OK (80 on bhuman-k1)
+mjlab/.venv/bin/python -m unittest discover -s booster/tests        # all OK (87 on bhuman-k1)
 mjlab/.venv/bin/python booster/deploy_sim.py --task k1_walk --handover
 mjlab/.venv/bin/python booster/deploy_sim.py --task k1_bhuman_walk --handover
 ```

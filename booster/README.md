@@ -20,6 +20,7 @@ was trained with a size 1 ball on a flat floor.
 | `bhuman_k1.py` | Runs B-Human's networks in MuJoCo, fed as their robot code feeds them | ours, from B-Human's `WalkingEngine.cpp` |
 | `deploy_sim.py` | Rehearses a `booster_deploy` task in MuJoCo, headless, with the robot's code path; `--hang` welds the trunk (gantry), `--track` prints per-joint tracking and torque | ours |
 | `walk_robustness.py` | Booster's walk against B-Human's under latency, friction, mass, gain, push and sensor errors | ours |
+| `k1_ankle.py` | The real ankle's two-motor linkage as torque limits (80 % of peak): table from Booster's parallel model, numpy and torch; `--report` | ours |
 | `sysid/record.py` | Runs on the robot: records `/low_state` and `/joint_ctrl` (subscribes only) for system identification | ours |
 | `sysid/fit.py` | Fits armature, damping, friction, kp scale per joint and the latency to a recording; `--write-mjcf` | ours |
 | `k1_contract.py` | The policy contract: joint order, default pose, gains, scales | ours, from `booster_deploy` |
@@ -399,6 +400,23 @@ with the fields changed.
 PYTHONPATH=booster mjlab/.venv/bin/python booster/deploy_sim.py --task k1_sysid_chirp --handover --hang --track
 PYTHONPATH=booster mjlab/.venv/bin/python booster/deploy_sim.py --task k1_sysid_chirp --handover --hang --track \
     --set amplitude_scale=0.3 --set joints=legs --set max_freq=4.0
+```
+
+### Ankle torque: the real two-motor linkage
+
+Each real ankle is two 38.3 N·m motors pushing the foot through rods, so pitch
+and roll share them; Booster's serial model (ours) lets each axis use 38.3 N·m
+on its own. `k1_ankle.py` keeps the serial joints and limits their torques as
+the linkage does: J = d(motor angles)/d(pitch, roll) from a table built from
+Booster's `assets/K1/K1_22dof_parallel.xml` (copied from the robot's firmware),
+the motor torques J^-T tau clipped at 80 % of 38.3 N·m, back to J^T tau_motor.
+Training (mjlab, `k1_mjlab/ankle_actuator.py`) always applies it after each
+joint's own cap; `bhuman_k1.pd_step(..., ankle_linkage=True)` and
+`kick_table.py --policy bhuman --ankle-linkage` apply it in plain MuJoCo.
+
+```bash
+PYTHONPATH=booster mjlab/.venv/bin/python booster/k1_ankle.py --report   # limits by pose
+PYTHONPATH=booster mjlab/.venv/bin/python booster/k1_ankle.py --build    # rebuild the table
 ```
 
 ### Fitting the simulation to our robot

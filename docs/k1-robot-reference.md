@@ -49,7 +49,9 @@ model (all motor effort to one axis; less when both axes are loaded):
 So the serial model underestimates ankle pitch torque and overestimates roll torque, by about
 20 % at the stand pose and up to half with the foot pointed down and rolled. Booster's parallel
 model also has damping 0.2 on the ankle joints and 0.1 on the drive motors, which ours lacks.
-`/low_state`'s `motor_state_parallel` reports the two drive motors; `motor_state_serial`
+Training applies the linkage since 2026-12-22 (`booster/k1_ankle.py`, at 80 % of the motors'
+peak, after each joint's own cap); see `booster/README.md`. `/low_state`'s
+`motor_state_parallel` reports the two drive motors; `motor_state_serial`
 reports pitch and roll.
 
 Battery: 48 V class (50.7 V, 77.5 % when measured). Booster gives the Geek a 2 Ah pack and
