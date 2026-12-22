@@ -16,6 +16,8 @@ was trained with a size 1 ball on a flat floor.
 | `policies/k1_walk.pt` | Booster's pre-trained K1 walking policy (TorchScript) | `booster_deploy` (Apache-2.0), see `UPSTREAM.txt` |
 | `policies/k1_kick.pt` | The current kick policy (gated: walk part = `k1_walk.pt`), on clip `kick_R_p000_t01_swing15` | ours, see `policies/UPSTREAM.txt` |
 | `policies/k1_kick_v1.pt`, `*_critic*.pt` | The first kick (clip `kick_R_p000_t01`) and the critics training starts from | ours |
+| `policies/bhuman/*.onnx` | B-Human's K1 walk and kicks (RoboCup 2026), to compare with ours | B-Human (their license), see `policies/bhuman/UPSTREAM.txt` |
+| `bhuman_k1.py` | Runs B-Human's networks in MuJoCo, fed as their robot code feeds them | ours, from B-Human's `WalkingEngine.cpp` |
 | `k1_contract.py` | The policy contract: joint order, default pose, gains, scales | ours, from `booster_deploy` |
 | `k1_walk.py` | Runs `k1_walk.pt` in MuJoCo with no dependency on `booster_deploy` | ours |
 | `k1_export.py` | Exports a kick policy and its clip for the robot (TorchScript + npz, no mjlab needed) | ours |
@@ -151,6 +153,12 @@ git -C mjlab checkout a982b2105607524dd5f3567e12ae6cbc325113de
 (cd mjlab && uv sync)                  # mjlab/.venv: torch, mujoco-warp, rsl-rl, ...
 ```
 
+`bhuman_k1.py` (B-Human's policies) also needs ONNX Runtime; its tests are skipped without it:
+
+```bash
+uv pip install --python mjlab/.venv/bin/python onnxruntime
+```
+
 This is not one of the ProtoMotions environments (`.venv-mujoco`, `.venv-newton`,
 `.venv-isaaclab`) in the top-level README: the two stacks pin different packages.
 
@@ -158,7 +166,7 @@ This is not one of the ProtoMotions environments (`.venv-mujoco`, `.venv-newton`
 export PYTHONPATH=booster MUJOCO_GL=disable
 ```
 ```bash
-mjlab/.venv/bin/python -m unittest discover -s booster/tests          # 43 checks
+mjlab/.venv/bin/python -m unittest discover -s booster/tests
 ```
 ```bash
 mjlab/.venv/bin/python -m k1_mjlab.scripts.check_walk                 # does k1_walk.pt walk here?
@@ -322,6 +330,33 @@ PYTHONPATH=booster mjlab/.venv/bin/python -m k1_mjlab.scripts.check_kick --num-e
 ```bash
 DYLD_LIBRARY_PATH=$(mjlab/.venv/bin/python -c "import sysconfig; print(sysconfig.get_config_var('LIBDIR'))") \
 PYTHONPATH=booster mjlab/.venv/bin/mjpython -m k1_mjlab.scripts.teleop --checkpoint <model.pt>
+```
+
+## B-Human's K1 walk and kick
+
+B-Human played RoboCup 2026's Middle division with the K1 and released their networks
+(`policies/bhuman/`). `bhuman_k1.py` runs them on our K1 model in plain
+MuJoCo, fed as their `WalkingEngine.cpp` feeds them: 12 leg joints, their
+offsets and gains, a gait phase whose frequency the network sets, and a kick
+network that takes over within 1.2 m of the ball, walks up to it and kicks
+it toward a given direction (no clip, no stance gate). What is assumed
+rather than copied is listed at the top of the file. Their ball is a size 3
+(0.095 m, 0.3 kg); ours (`k1_mjlab/ball.py`) is a size 1.
+
+```bash
+PYTHONPATH=booster mjlab/.venv/bin/python booster/bhuman_k1.py              # walk schedule
+PYTHONPATH=booster mjlab/.venv/bin/python booster/bhuman_k1.py --kick --vx 1.0 --video runs/bhuman/kick.mp4
+```
+
+The same kick table for theirs and ours, both in plain MuJoCo with a real ball
+(theirs: `--bhuman-kick soft` for their older kick, `--ball-offset` for where
+the ball appears):
+
+```bash
+PYTHONPATH=booster mjlab/.venv/bin/python -m k1_mjlab.scripts.kick_table --policy bhuman \
+    --out runs/kick_table/bhuman_inner
+PYTHONPATH=booster mjlab/.venv/bin/python -m k1_mjlab.scripts.kick_table --sim mujoco --ball \
+    --stance-gate --out runs/kick_table/k1_kick_mujoco_ball
 ```
 
 ## Kick clips

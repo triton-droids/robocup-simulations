@@ -51,17 +51,17 @@ PARK_DISTANCE = 100.0  # m; a walk episode covers at most 20 m
 BALL_CONTACT_SENSOR = "ball_robot_contact"
 
 
-def ball_spec() -> mujoco.MjSpec:
+def ball_spec(radius: float = BALL_RADIUS, mass: float = BALL_MASS) -> mujoco.MjSpec:
     spec = mujoco.MjSpec()
     # Parked by default: mujoco's reset puts a free body back where the model
     # has it, which must not be under the robot.
-    body = spec.worldbody.add_body(name=BALL, pos=(PARK_DISTANCE, 0.0, BALL_RADIUS))
+    body = spec.worldbody.add_body(name=BALL, pos=(PARK_DISTANCE, 0.0, radius))
     body.add_freejoint(name=f"{BALL}_joint")
     body.add_geom(
         name=f"{BALL}_geom",
         type=mujoco.mjtGeom.mjGEOM_SPHERE,
-        size=(BALL_RADIUS, 0.0, 0.0),
-        mass=BALL_MASS,
+        size=(radius, 0.0, 0.0),
+        mass=mass,
         condim=6,
         friction=BALL_FRICTION,
         rgba=(1.0, 0.55, 0.1, 1.0),
