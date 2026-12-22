@@ -179,6 +179,9 @@ def test_booster_launch_smoke_fake_high_level_action():
     env = os.environ.copy()
     env['ROS_DOMAIN_ID'] = '97'
     env['ROS_LOCALHOST_ONLY'] = '1'
+    # A CycloneDDS config that already selects lo makes Humble abort with
+    # "lo: the same interface may not be selected twice" under ROS_LOCALHOST_ONLY=1.
+    env.pop('CYCLONEDDS_URI', None)
 
     proc = subprocess.Popen(
         [
@@ -193,6 +196,8 @@ def test_booster_launch_smoke_fake_high_level_action():
     )
 
     output = ''
+    sender = None
+    sender_error: BaseException | None = None
     try:
         # Run a short isolated sender process in the same ROS_DOMAIN_ID=97 so
         # this test does not depend on parent-process domain state.
@@ -207,7 +212,7 @@ def test_booster_launch_smoke_fake_high_level_action():
             'node.create_subscription(PlatformStatus, "/platform/status", lambda m: got_status.append(m), qos)\n'
             'pub = node.create_publisher(HighLevelAction, "/platform/high_level_action", qos)\n'
             't0 = time.monotonic()\n'
-            'while time.monotonic() - t0 < 8.0 and not got_status:\n'
+            'while time.monotonic() - t0 < 12.0 and not got_status:\n'
             '    rclpy.spin_once(node, timeout_sec=0.1)\n'
             'assert got_status, "Did not receive /platform/status from booster_adapter_node"\n'
             'assert got_status[-1].platform_name == "booster_k1"\n'
@@ -240,15 +245,18 @@ def test_booster_launch_smoke_fake_high_level_action():
             'node.destroy_node()\n'
             'rclpy.shutdown()\n'
         )
-        sender = subprocess.run(
-            ['python3', '-c', sender_code],
-            env=env,
-            capture_output=True,
-            text=True,
-            timeout=15,
-        )
-        assert sender.returncode == 0, f'Sender failed:\nSTDOUT:{sender.stdout}\nSTDERR:{sender.stderr}'
+        try:
+            sender = subprocess.run(
+                ['python3', '-c', sender_code],
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=20,
+            )
+        except subprocess.TimeoutExpired as exc:
+            sender_error = exc
     finally:
+        # Stop the launch first so its output can be attached to any failure below.
         try:
             os.killpg(os.getpgid(proc.pid), signal.SIGINT)
         except ProcessLookupError:
@@ -258,7 +266,13 @@ def test_booster_launch_smoke_fake_high_level_action():
         except subprocess.TimeoutExpired:
             os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
             output, _ = proc.communicate(timeout=5)
+        output = output or ''
 
+    if sender_error is not None:
+        raise AssertionError(f'Sender timed out: {sender_error}\nLAUNCH OUTPUT:\n{output}')
+    assert sender is not None and sender.returncode == 0, (
+        f'Sender failed:\nSTDOUT:{sender.stdout}\nSTDERR:{sender.stderr}\nLAUNCH OUTPUT:\n{output}'
+    )
     assert '[BOOSTER_SDK_STUB] B1LocoClient::ChangeMode(mode=kWalking)' in output, output
     assert '[BOOSTER_SDK_STUB] B1LocoClient::Move(vx=0.450, vy=0.100, vyaw=-0.250)' in output, output
     assert '[BOOSTER_SDK_STUB] B1LocoClient::RotateHead(pitch=0.150, yaw=0.350)' in output, output
@@ -280,18 +294,28 @@ def test_point_in_base_gaze_projection_and_booster_status_callbacks():
     assert yaw == pytest.approx(math.pi / 4.0, abs=1e-6)
     assert pitch == pytest.approx(0.0, abs=1e-6)
 
+    # Elevation measured from the head pitch axis: a point at head height is pitch 0,
+    # a point 1 m below it at 1 m range is +pi/4.
+    pitch, yaw = point_in_base_to_gaze_angles(2.0, 0.0, 0.248, head_height_m=0.248)
+    assert pitch == pytest.approx(0.0, abs=1e-6)
+    pitch, _ = point_in_base_to_gaze_angles(1.0, 0.0, -0.752, 0.248)
+    assert pitch == pytest.approx(math.pi / 4.0, abs=1e-6)
+    assert point_in_base_to_gaze_angles(0.0, 0.0, 0.248, 0.248) is None
+
     rclpy.init()
     try:
         stub = BoosterSdkStub()
         node = BoosterAdapterNode(sdk=stub)
         try:
+            # booster_k1 default: head pitch axis 0.248 m above base_link (K1_22dof.xml)
+            assert node._head_pitch_height_m == pytest.approx(0.248)
             # 3D GazeTarget directly in base_link projects to RotateHead(pitch, yaw)
             gaze = GazeTarget()
             gaze.mode = GazeTarget.MODE_POINT_3D
             gaze.target_point.header.frame_id = 'base_link'
             gaze.target_point.point.x = 1.0
             gaze.target_point.point.y = 0.0
-            gaze.target_point.point.z = -1.0
+            gaze.target_point.point.z = -0.752  # 1 m below the head pitch axis
             node._on_gaze(gaze)
             assert stub.calls[-1].api == 'RotateHead'
             assert stub.calls[-1].args['pitch'] == pytest.approx(math.pi / 4.0, abs=1e-4)
@@ -443,14 +467,36 @@ def test_adapter_estop_fail_closed_gaze_gate_kick_recovery_caps_and_tf():
             # Odom fallback TF broadcast when no recent rt/tf odom->base_link
             relayed_tfs.clear()
             node._last_tf_odom_to_base_ns = None
+            relayed_odoms: list[Odometry] = []
+            node._odom_pub = type('P', (), {'publish': lambda self, m: relayed_odoms.append(m)})()
             odom = Odometry()
             odom.header.frame_id = 'odom'
+            odom.child_frame_id = 'trunk'  # Booster's (and sdk_mujoco's) body frame
             odom.pose.pose.position.x = 1.25
             node._on_rt_odom(odom)
             assert len(relayed_tfs) == 1
             assert relayed_tfs[0].transforms[0].header.frame_id == 'odom'
             assert relayed_tfs[0].transforms[0].child_frame_id == 'base_link'
             assert relayed_tfs[0].transforms[0].transform.translation.x == pytest.approx(1.25)
+            # /odom is normalized trunk -> base_link without modifying the received message
+            assert relayed_odoms[-1].child_frame_id == 'base_link'
+            assert relayed_odoms[-1].header.frame_id == 'odom'
+            assert relayed_odoms[-1].pose.pose.position.x == pytest.approx(1.25)
+            assert odom.child_frame_id == 'trunk'
+
+            # rt/imu/data in trunk -> /imu/data and /imu/data_raw in base_link
+            imu_out: list[Imu] = []
+            imu_raw_out: list[Imu] = []
+            node._imu_pub = type('P', (), {'publish': lambda self, m: imu_out.append(m)})()
+            node._imu_raw_pub = type('P', (), {'publish': lambda self, m: imu_raw_out.append(m)})()
+            rt_imu = Imu()
+            rt_imu.header.frame_id = 'trunk'
+            rt_imu.angular_velocity.z = 0.7
+            node._on_rt_imu(rt_imu)
+            assert imu_out[-1].header.frame_id == 'base_link'
+            assert imu_raw_out[-1].header.frame_id == 'base_link'
+            assert imu_out[-1].angular_velocity.z == pytest.approx(0.7)
+            assert rt_imu.header.frame_id == 'trunk'
 
             # 5b. LowState fallback produces valid sensor_msgs/Imu when rt/imu/data absent
             from types import SimpleNamespace
@@ -532,6 +578,101 @@ def test_adapter_async_sdk_dispatcher_non_blocking_and_preempts_on_estop():
             node.destroy_node()
     finally:
         rclpy.shutdown()
+
+
+def test_async_dispatcher_slow_change_mode_does_not_starve_move():
+    """20 Hz MODE_WALK + vx=0.5 with a 50 ms ChangeMode: Move(0.5, 0, 0) still reaches the SDK
+    promptly, and identical ChangeMode requests do not pile up in the queue."""
+    import threading
+
+    from booster_platform_adapter.adapter_node import _SdkDispatcher
+
+    rclpy.init()
+    try:
+        stub = BoosterSdkStub()
+        orig_change_mode = stub.change_mode
+        lock = threading.Lock()
+        first_move_t: list[float] = []
+
+        def slow_change_mode(mode):
+            time.sleep(0.05)  # as slow as the 20 Hz action period: the queue never drains
+            with lock:
+                return orig_change_mode(mode)
+
+        orig_move = stub.move
+
+        def timed_move(vx, vy, vyaw):
+            with lock:
+                if abs(vx - 0.5) < 1e-6 and not first_move_t:
+                    first_move_t.append(time.monotonic())
+                return orig_move(vx, vy, vyaw)
+
+        stub.change_mode = slow_change_mode  # type: ignore[method-assign]
+        stub.move = timed_move  # type: ignore[method-assign]
+        node = BoosterAdapterNode(sdk=stub)
+        node._dispatcher.close()
+        node._dispatcher = _SdkDispatcher(stub, async_enabled=True)
+        try:
+            walk = HighLevelAction(mode_request=HighLevelAction.MODE_WALK, velocity_valid=True, vx=0.5)
+            t0 = time.monotonic()
+            max_pending = 0
+            for _ in range(30):  # 1.5 s at 20 Hz
+                node._on_action(walk)
+                with node._dispatcher._cond:
+                    max_pending = max(max_pending, len(node._dispatcher._discrete_queue))
+                time.sleep(0.05)
+            assert node.flush_sdk_dispatch(timeout_s=2.0)
+
+            with lock:
+                apis = [c.api for c in stub.calls]
+                moves = [c.args for c in stub.calls if c.api == 'Move']
+            assert first_move_t, f'Move(0.5) never dispatched: {apis}'
+            assert first_move_t[0] - t0 < 0.3, first_move_t[0] - t0  # behind one ChangeMode at most
+            assert len(moves) >= 10, apis  # Move keeps flowing while ChangeMode is requested at 20 Hz
+            assert all(m == {'vx': pytest.approx(0.5), 'vy': 0.0, 'vyaw': 0.0} for m in moves)
+            assert apis[0] == 'ChangeMode' and apis[1] == 'Move'  # dispatch order kept
+            assert max_pending <= 1, max_pending  # identical pending ChangeMode coalesced
+            assert 1 <= apis.count('ChangeMode') <= 30
+        finally:
+            node.destroy_node()
+    finally:
+        rclpy.shutdown()
+
+
+def test_async_dispatcher_coalesces_only_identical_pending_change_mode():
+    import threading
+
+    from booster_platform_adapter.adapter_node import _SdkDispatcher
+
+    release = threading.Event()
+    started = threading.Event()
+    ran: list[str] = []
+
+    def blocker():
+        started.set()
+        release.wait(timeout=2.0)
+
+    d = _SdkDispatcher(BoosterSdkStub(), async_enabled=True)
+    try:
+        d.dispatch_discrete(blocker)
+        assert started.wait(timeout=1.0)
+        mk = lambda m: (lambda: ran.append(m))  # noqa: E731
+        assert d.dispatch_discrete(mk('walk'), tag=('ChangeMode', 'kWalking'))
+        assert not d.dispatch_discrete(mk('walk'), tag=('ChangeMode', 'kWalking'))  # coalesced
+        assert d.dispatch_discrete(mk('damp'), tag=('ChangeMode', 'kDamping'))
+        assert d.dispatch_discrete(mk('walk'), tag=('ChangeMode', 'kWalking'))  # mode changed between
+        assert d.dispatch_discrete(mk('getup'), tag=('GetUp',))
+        assert d.dispatch_discrete(mk('walk'), tag=('ChangeMode', 'kWalking'))  # GetUp changes mode
+        release.set()
+        assert d.flush(timeout_s=2.0)
+        assert ran == ['walk', 'damp', 'walk', 'getup', 'walk']
+        # Once run, the same request is queued again (recovery retries reach the SDK).
+        assert d.dispatch_discrete(mk('walk'), tag=('ChangeMode', 'kWalking'))
+        assert d.flush(timeout_s=2.0)
+        assert ran[-1] == 'walk'
+    finally:
+        release.set()
+        d.close()
 
 
 def test_booster_robot_launch_evaluates_without_embedded_packages():

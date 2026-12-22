@@ -117,6 +117,61 @@ def test_unknown_mode_is_an_error_and_kick_is_recorded(sim):
     assert [c.api for c in sim.calls][-1] == 'VisualKick'
 
 
+def test_calls_are_bounded_and_repeated_move_logs_are_throttled():
+    logs: list[str] = []
+    sim = BoosterMujocoSim(autostart=False, max_call_records=50, move_log_period_s=60.0, logger=logs.append)
+    try:
+        calls = sim.calls
+        for _ in range(200):
+            sim.move(0.3, 0.0, 0.0)
+        assert sim.calls is calls and isinstance(sim.calls, list)  # trimmed in place
+        assert len(sim.calls) == 50
+        assert sim.calls[0].api == 'Move' and len(sim.calls[-10:]) == 10
+        assert sum('Move(' in m for m in logs) == 1  # first identical Move logged once
+        sim.move(0.4, 0.0, 0.0)  # a changed command is logged
+        assert sum('Move(' in m for m in logs) == 2
+        sim.change_mode('kWalking')
+        assert sim.calls[-1].api == 'ChangeMode' and len(sim.calls) == 50
+        sim.move(0.4, 0.0, 0.0)  # same command, new mode note: logged
+        assert sum('Move(' in m for m in logs) == 3
+    finally:
+        sim.close()
+
+
+def _rotate(q_wxyz, v):
+    w, x, y, z = q_wxyz
+    r = [
+        [1 - 2 * (y * y + z * z), 2 * (x * y - w * z), 2 * (x * z + w * y)],
+        [2 * (x * y + w * z), 1 - 2 * (x * x + z * z), 2 * (y * z - w * x)],
+        [2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y)],
+    ]
+    return tuple(sum(r[i][j] * v[j] for j in range(3)) for i in range(3))
+
+
+def test_camera_optical_frame_in_trunk(sim):
+    # Head at zero: K1_22dof.xml's chain trunk -> aahead_yaw_link (0.0056, 0, 0.2149)
+    # -> aahead_pitch_link (0, 0, 0.033) -> head_realsense_rgb_link (0.053617, -0.0115, 0.10231).
+    pos, quat = sim.camera_pose_in_trunk()
+    assert pos == pytest.approx((0.059217, -0.0115, 0.35021), abs=1e-4)
+    expected = (0.42967577, -0.56158605, 0.56158587, -0.42967563)
+    sign = 1.0 if quat[0] >= 0 else -1.0
+    assert tuple(sign * v for v in quat) == pytest.approx(expected, abs=1e-4)
+    # ROS optical convention: +X right, +Y down, +Z forward (tilted ~15 deg down on the K1).
+    x_ax, y_ax, z_ax = (_rotate(quat, v) for v in ((1, 0, 0), (0, 1, 0), (0, 0, 1)))
+    assert x_ax == pytest.approx((0.0, -1.0, 0.0), abs=1e-3)
+    assert y_ax[2] < -0.9 and z_ax[0] > 0.9 and z_ax[2] < 0.0
+    assert math.degrees(math.atan2(-z_ax[2], z_ax[0])) == pytest.approx(15.2, abs=0.5)
+
+    # The camera follows the head joints: its forward axis turns with the head yaw.
+    sim.rotate_head(0.0, 0.5)
+    _run(sim, 1.0)
+    head_yaw = sim.state().head_q[0]
+    _, quat = sim.camera_pose_in_trunk()
+    fwd = _rotate(quat, (0, 0, 1))
+    assert math.atan2(fwd[1], fwd[0]) == pytest.approx(head_yaw, abs=0.03)
+    assert abs(head_yaw - 0.5) < 0.1
+
+
 def test_background_thread_runs_in_real_time():
     sim = BoosterMujocoSim(realtime_factor=1.0)
     try:

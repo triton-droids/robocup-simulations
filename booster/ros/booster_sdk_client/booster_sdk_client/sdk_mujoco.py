@@ -22,8 +22,14 @@ Other differences from the robot:
 
 The simulation steps in a background thread at real time (or realtime_factor
 times real time), or by step() when started with autostart=False. With a ROS
-node it publishes rt/odom, rt/imu/data and rt/joint_states at 50 Hz, the topics
-the adapter forwards from the robot.
+node it publishes rt/odom, rt/imu/data, rt/joint_states and rt/tf at 50 Hz, the
+topics the adapter forwards from the robot. rt/tf carries trunk ->
+camera_color_optical_frame, the pose of the MJCF body head_realsense_rgb_link
+(already in the ROS optical convention: +X right, +Y down, +Z forward), so the
+camera follows the head joints.
+
+calls keeps the last max_call_records SDK calls. Repeated identical Move()
+calls are logged once, then at most every move_log_period_s.
 
 booster_dir is the booster/ folder of robocup-simulations (it holds k1_walk.py).
 Without it: $K1_BOOSTER_DIR, then this file's location in a source checkout
@@ -45,6 +51,10 @@ from .sdk_stub import SdkCallRecord
 
 HEAD_YAW, HEAD_PITCH = 0, 1  # MJCF joint indices (k1_contract.JOINTS)
 DEFAULT_HEAD_LIMITS = {'yaw': (-1.0, 1.0), 'pitch': (-0.3, 0.8)}
+TRUNK_BODY = 'trunk'
+CAMERA_BODY = 'head_realsense_rgb_link'  # K1_22dof.xml, child of aahead_pitch_link
+TRUNK_FRAME = 'trunk'  # Booster's frame name; the adapter maps it to base_link
+CAMERA_FRAME = 'camera_color_optical_frame'
 
 
 def find_booster_dir(booster_dir: Optional[str | Path] = None) -> Path:
@@ -96,6 +106,8 @@ class BoosterMujocoSim:
         topics: Optional[dict[str, str]] = None,
         logger: Optional[Callable[[str], None]] = None,
         autostart: bool = True,
+        max_call_records: int = 2000,
+        move_log_period_s: float = 1.0,
     ) -> None:
         self.booster_dir = find_booster_dir(booster_dir)
         # One OpenMP thread: a 690-input MLP gains nothing from more, and the default pool
@@ -123,6 +135,12 @@ class BoosterMujocoSim:
             self._head_limits.update(head_limits)
         self._logger = logger
         self.calls: List[SdkCallRecord] = []
+        self._calls_lock = threading.Lock()
+        self.max_call_records = max(1, int(max_call_records))
+        self._move_log_period_s = max(0.0, float(move_log_period_s))
+        self._last_move_log: Optional[tuple[tuple[float, float, float], str, float]] = None
+        self._trunk_id = self._body_id(TRUNK_BODY)
+        self._camera_id = self._body_id(CAMERA_BODY)
 
         self._lock = threading.RLock()
         self._mode = RobotMode(start_mode)
@@ -224,11 +242,54 @@ class BoosterMujocoSim:
                 joint_q=[float(v) for v in d.qpos[7:self._kw.NQ]],
             )
 
+    def _body_id(self, name: str) -> int:
+        """MJCF body id, or -1 when the model has no such body."""
+        return int(self._mujoco.mj_name2id(self.model, self._mujoco.mjtObj.mjOBJ_BODY, name))
+
+    def camera_pose_in_trunk(self) -> Optional[tuple[tuple[float, float, float], tuple[float, float, float, float]]]:
+        """Pose of camera_color_optical_frame in trunk: ((x, y, z), (w, x, y, z)), or None.
+
+        From the MJCF body head_realsense_rgb_link, whose axes are already the ROS optical
+        convention (+X right, +Y down, +Z forward). Uses the body poses MuJoCo computed for
+        the last physics step (they lag the integrated state by one 2 ms substep).
+        """
+        if self._trunk_id < 0 or self._camera_id < 0:
+            return None
+        np, mj = self._np, self._mujoco
+        with self._lock:
+            p_t = self.data.xpos[self._trunk_id].astype(np.float64)
+            q_t = self.data.xquat[self._trunk_id].astype(np.float64)
+            p_c = self.data.xpos[self._camera_id].astype(np.float64)
+            q_c = self.data.xquat[self._camera_id].astype(np.float64)
+        q_t_inv = np.zeros(4)
+        mj.mju_negQuat(q_t_inv, q_t)
+        pos = np.zeros(3)
+        mj.mju_rotVecQuat(pos, p_c - p_t, q_t_inv)
+        quat = np.zeros(4)
+        mj.mju_mulQuat(quat, q_t_inv, q_c)
+        mj.mju_normalize4(quat)
+        return tuple(float(v) for v in pos), tuple(float(v) for v in quat)
+
     # ---------------------------------------------------- BoosterSdkInterface
-    def _emit(self, api: str, args: dict[str, object], formatted: str) -> str:
-        self.calls.append(SdkCallRecord(api=api, args=args, formatted=formatted))
-        self._log(formatted)
+    def _emit(self, api: str, args: dict[str, object], formatted: str, log: bool = True) -> str:
+        with self._calls_lock:
+            self.calls.append(SdkCallRecord(api=api, args=args, formatted=formatted))
+            excess = len(self.calls) - self.max_call_records
+            if excess > 0:
+                del self.calls[:excess]  # in place: calls stays the same list
+        if log:
+            self._log(formatted)
         return formatted
+
+    def _should_log_move(self, cmd: tuple[float, float, float], note: str) -> bool:
+        """First Move(), a changed command or mode note, then at most every move_log_period_s."""
+        now = time.monotonic()
+        with self._calls_lock:
+            last = self._last_move_log
+            if last is not None and last[0] == cmd and last[1] == note and now - last[2] < self._move_log_period_s:
+                return False
+            self._last_move_log = (cmd, note, now)
+            return True
 
     def _log(self, msg: str) -> None:
         if self._logger is not None:
@@ -248,6 +309,7 @@ class BoosterMujocoSim:
         return self._emit(
             'Move', {'vx': cmd[0], 'vy': cmd[1], 'vyaw': cmd[2]},
             f'[BOOSTER_MUJOCO] Move(vx={cmd[0]:.3f}, vy={cmd[1]:.3f}, vyaw={cmd[2]:.3f}){note}',
+            log=self._should_log_move(cmd, note),
         )
 
     def rotate_head(self, pitch_rad: float, yaw_rad: float) -> str:
@@ -330,16 +392,19 @@ class BoosterMujocoSim:
 
     # ------------------------------------------------------------ ROS output
     def _make_publishers(self, topics: dict[str, str]) -> None:
-        """topics: 'odom', 'imu', 'joints' -> topic name (default: Booster's rt/ names)."""
+        """topics: 'odom', 'imu', 'joints', 'tf' -> topic name (default: Booster's rt/ names)."""
+        from geometry_msgs.msg import TransformStamped
         from nav_msgs.msg import Odometry
         from sensor_msgs.msg import Imu, JointState
+        from tf2_msgs.msg import TFMessage
 
-        from .sdk_protocol import TOPIC_ROS_IMU, TOPIC_ROS_JOINT_STATES, TOPIC_ROS_ODOM
+        from .sdk_protocol import TOPIC_ROS_IMU, TOPIC_ROS_JOINT_STATES, TOPIC_ROS_ODOM, TOPIC_TF
 
-        names = {'odom': TOPIC_ROS_ODOM, 'imu': TOPIC_ROS_IMU, 'joints': TOPIC_ROS_JOINT_STATES}
-        names.update({k: v for k, v in topics.items() if v})
+        names = {'odom': TOPIC_ROS_ODOM, 'imu': TOPIC_ROS_IMU, 'joints': TOPIC_ROS_JOINT_STATES, 'tf': TOPIC_TF}
+        names.update({k: v for k, v in topics.items() if v and k in names})
         node = self._ros_node
-        self._msg_types = {'odom': Odometry, 'imu': Imu, 'joints': JointState}
+        self._transform_type = TransformStamped
+        self._msg_types = {'odom': Odometry, 'imu': Imu, 'joints': JointState, 'tf': TFMessage}
         self._pubs = {key: node.create_publisher(self._msg_types[key], names[key], 10) for key in names}
 
     def _publish(self) -> None:
@@ -356,7 +421,7 @@ class BoosterMujocoSim:
         odom = self._msg_types['odom']()
         odom.header.stamp = stamp
         odom.header.frame_id = 'odom'
-        odom.child_frame_id = 'trunk'  # Booster's frame name; the adapter maps it to base_link
+        odom.child_frame_id = TRUNK_FRAME
         odom.pose.pose.position.x, odom.pose.pose.position.y, odom.pose.pose.position.z = (float(v) for v in qpos[0:3])
         odom.pose.pose.orientation.w, odom.pose.pose.orientation.x = w, x
         odom.pose.pose.orientation.y, odom.pose.pose.orientation.z = y, z
@@ -370,7 +435,7 @@ class BoosterMujocoSim:
 
         imu = self._msg_types['imu']()
         imu.header.stamp = stamp
-        imu.header.frame_id = 'trunk'
+        imu.header.frame_id = TRUNK_FRAME
         imu.orientation.w, imu.orientation.x, imu.orientation.y, imu.orientation.z = w, x, y, z
         imu.angular_velocity.x, imu.angular_velocity.y, imu.angular_velocity.z = (float(v) for v in qvel[3:6])
         # Specific force of a body at rest (gravity only); accelerations are left out.
@@ -385,3 +450,15 @@ class BoosterMujocoSim:
         js.velocity = [float(v) for v in qvel[6:kw.NV]]
         js.effort = [float(v) for v in ctrl]
         self._pubs['joints'].publish(js)
+
+        cam = self.camera_pose_in_trunk()
+        if cam is not None:
+            (px, py, pz), (qw, qx, qy, qz) = cam
+            tf = self._transform_type()
+            tf.header.stamp = stamp
+            tf.header.frame_id = TRUNK_FRAME
+            tf.child_frame_id = CAMERA_FRAME
+            tf.transform.translation.x, tf.transform.translation.y, tf.transform.translation.z = px, py, pz
+            tf.transform.rotation.w, tf.transform.rotation.x = qw, qx
+            tf.transform.rotation.y, tf.transform.rotation.z = qy, qz
+            self._pubs['tf'].publish(self._msg_types['tf'](transforms=[tf]))

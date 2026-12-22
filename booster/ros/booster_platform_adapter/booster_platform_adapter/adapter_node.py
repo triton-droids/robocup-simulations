@@ -93,6 +93,13 @@ _DEFAULT_BASE_HEIGHT_M = {
     'booster_t1': 0.65,
 }
 
+# Head pitch axis above base_link (trunk). K1: aahead_yaw_link z 0.2149 + aahead_pitch_link
+# z 0.033 in booster/assets/K1/K1_22dof.xml. T1 not measured here: 0.0 (point as seen from
+# base_link, the behaviour before this parameter); set head_pitch_height_m for it.
+_DEFAULT_HEAD_PITCH_HEIGHT_M = {
+    'booster_k1': 0.248,
+}
+
 _STATE_TO_BT_MODE = {
     PlatformStatus.STATE_DAMPING: 'damping',
     PlatformStatus.STATE_PREPARE: 'prepare',
@@ -160,25 +167,38 @@ def rpy_to_quaternion(roll: float, pitch: float, yaw: float) -> tuple[float, flo
     return qx, qy, qz, qw
 
 
-def point_in_base_to_gaze_angles(x: float, y: float, z: float) -> Optional[tuple[float, float]]:
+def point_in_base_to_gaze_angles(
+    x: float, y: float, z: float, head_height_m: float = 0.0
+) -> Optional[tuple[float, float]]:
     """Convert a 3D point in REP-103 base_link (+X fwd, +Y left, +Z up) to (pitch, yaw).
 
     REP-103 right-handed conventions (matching Booster K1/T1 head axes):
       - yaw   around +Z: +left, -right
       - pitch around +Y: +down, -up
+
+    head_height_m is the height of the head pitch axis above base_link; the elevation is
+    measured from there. The yaw/pitch axes' small horizontal offsets are ignored.
     """
     if not (math.isfinite(x) and math.isfinite(y) and math.isfinite(z)):
         return None
+    dz = z - (float(head_height_m) if math.isfinite(head_height_m) else 0.0)
     horiz = math.hypot(x, y)
-    if horiz < 1e-6 and abs(z) < 1e-6:
+    if horiz < 1e-6 and abs(dz) < 1e-6:
         return None
     yaw = math.atan2(y, x)
-    pitch = math.atan2(-z, horiz)
+    pitch = math.atan2(-dz, horiz)
     return pitch, yaw
 
 
 class _SdkDispatcher:
-    """Non-blocking single-worker SDK RPC dispatcher with coalescing & estop preemption."""
+    """Non-blocking single-worker SDK RPC dispatcher with coalescing & estop preemption.
+
+    The priority (safe-stop) queue always runs first. Discrete tasks, the latest Move() and
+    the latest head command otherwise run in the order they were first dispatched: a
+    coalesced Move()/head command keeps the queue position of the oldest pending one and
+    only its value is replaced, so a steady stream of discrete tasks (a 20 Hz ChangeMode)
+    cannot starve it.
+    """
 
     def __init__(
         self,
@@ -197,9 +217,14 @@ class _SdkDispatcher:
         self._stop = False
         self._busy = False
         self._priority_queue: deque[Callable[[], Any]] = deque()
-        self._discrete_queue: deque[Callable[[], Any]] = deque()
+        # (seq, task, tag): tag ('ChangeMode', mode) or ('GetUp',) marks mode-affecting tasks.
+        self._discrete_queue: deque[tuple[int, Callable[[], Any], Optional[tuple]]] = deque()
         self._latest_move: Optional[tuple[float, float, float]] = None
         self._latest_head: Optional[Callable[[], Any]] = None
+        self._seq = 0
+        self._move_seq = 0
+        self._head_seq = 0
+        self._last_mode_tag: Optional[tuple] = None
         self._thread: Optional[threading.Thread] = None
         if self.async_enabled:
             self._thread = threading.Thread(
@@ -232,6 +257,37 @@ class _SdkDispatcher:
             or self._latest_head is not None
         )
 
+    def _next_seq_locked(self) -> int:
+        self._seq += 1
+        return self._seq
+
+    def _pop_next_task_locked(self) -> Optional[Callable[[], Any]]:
+        """Priority queue first; then the oldest of discrete head, pending Move, pending head."""
+        if self._priority_queue:
+            return self._priority_queue.popleft()
+        candidates: list[tuple[int, str]] = []
+        if self._discrete_queue:
+            candidates.append((self._discrete_queue[0][0], 'discrete'))
+        if self._latest_move is not None:
+            candidates.append((self._move_seq, 'move'))
+        if self._latest_head is not None:
+            candidates.append((self._head_seq, 'head'))
+        if not candidates:
+            return None
+        _, kind = min(candidates)
+        if kind == 'discrete':
+            _, fn, tag = self._discrete_queue.popleft()
+            if tag is not None:
+                self._last_mode_tag = tag
+            return fn
+        if kind == 'move':
+            vx, vy, vyaw = self._latest_move
+            self._latest_move = None
+            return lambda vx=vx, vy=vy, vyaw=vyaw: self._sdk.move(vx, vy, vyaw)
+        task = self._latest_head
+        self._latest_head = None
+        return task
+
     def _worker_loop(self) -> None:
         while True:
             with self._cond:
@@ -240,18 +296,8 @@ class _SdkDispatcher:
                 if self._stop and not self._has_work_locked():
                     return
                 self._busy = True
-                if self._priority_queue:
-                    task = self._priority_queue.popleft()
-                elif self._discrete_queue:
-                    task = self._discrete_queue.popleft()
-                elif self._latest_move is not None:
-                    vx, vy, vyaw = self._latest_move
-                    self._latest_move = None
-                    task = lambda vx=vx, vy=vy, vyaw=vyaw: self._sdk.move(vx, vy, vyaw)
-                elif self._latest_head is not None:
-                    task = self._latest_head
-                    self._latest_head = None
-                else:
+                task = self._pop_next_task_locked()
+                if task is None:
                     self._busy = False
                     continue
 
@@ -269,6 +315,15 @@ class _SdkDispatcher:
         with self._cond:
             if self._stop:
                 return
+            # Advance past a pending mode transition (different from the active mode)
+            # so Move(0.5) never jumps ahead of ChangeMode(kWalking), while keeping
+            # queue position against repeated identical ChangeMode retries to avoid starvation.
+            last_transition_seq = max(
+                (s for s, _, t in self._discrete_queue if t is not None and t != self._last_mode_tag),
+                default=0,
+            )
+            if self._latest_move is None or last_transition_seq > self._move_seq:
+                self._move_seq = self._next_seq_locked()
             self._latest_move = (float(vx), float(vy), float(vyaw))
             self._cond.notify()
 
@@ -279,18 +334,39 @@ class _SdkDispatcher:
         with self._cond:
             if self._stop:
                 return
+            last_transition_seq = max(
+                (s for s, _, t in self._discrete_queue if t is not None and t != self._last_mode_tag),
+                default=0,
+            )
+            if self._latest_head is None or last_transition_seq > self._head_seq:
+                self._head_seq = self._next_seq_locked()
             self._latest_head = fn
             self._cond.notify()
 
-    def dispatch_discrete(self, fn: Callable[[], Any]) -> None:
+    def dispatch_discrete(self, fn: Callable[[], Any], tag: Optional[tuple] = None) -> bool:
+        """Queue a discrete task; returns False if it was coalesced away (or dropped on stop).
+
+        A ChangeMode task (tag ('ChangeMode', mode)) is coalesced when the most recent
+        pending mode-affecting task (ChangeMode or GetUp) is already ChangeMode(mode): the
+        request has not reached the SDK yet, so a second copy would only pile up behind a
+        slow RPC. Once it has run, the next identical request is queued again, so explicit
+        recovery retries still reach the robot.
+        """
         if not self.async_enabled:
             self._safe_run(fn)
-            return
+            return True
         with self._cond:
             if self._stop:
-                return
-            self._discrete_queue.append(fn)
+                return False
+            if tag is not None and tag[0] == 'ChangeMode':
+                for _, _, pending_tag in reversed(self._discrete_queue):
+                    if pending_tag is not None:
+                        if pending_tag == tag:
+                            return False
+                        break
+            self._discrete_queue.append((self._next_seq_locked(), fn, tag))
             self._cond.notify()
+            return True
 
     def preempt_safe_stop(
         self,
@@ -360,6 +436,8 @@ class BoosterAdapterNode(Node):
         self.declare_parameter('odom_frame', 'odom')
         self.declare_parameter('trunk_frame', 'trunk')
         self.declare_parameter('base_height_m', -1.0)
+        # Head pitch axis above base_link for MODE_POINT_3D gaze; < 0: the model's default.
+        self.declare_parameter('head_pitch_height_m', -1.0)
         self.declare_parameter('publish_odom_tf', True)
         self.declare_parameter('publish_base_footprint_tf', True)
 
@@ -419,6 +497,12 @@ class BoosterAdapterNode(Node):
         raw_height = float(self.get_parameter('base_height_m').value)
         self._base_height_m = (
             raw_height if raw_height >= 0.0 else _DEFAULT_BASE_HEIGHT_M.get(model, 0.50)
+        )
+        raw_head_h = float(self.get_parameter('head_pitch_height_m').value)
+        self._head_pitch_height_m = (
+            raw_head_h
+            if math.isfinite(raw_head_h) and raw_head_h >= 0.0
+            else _DEFAULT_HEAD_PITCH_HEIGHT_M.get(model, 0.0)
         )
         self._publish_odom_tf = bool(self.get_parameter('publish_odom_tf').value)
         self._publish_base_footprint_tf = bool(
@@ -752,6 +836,7 @@ class BoosterAdapterNode(Node):
             'odom': self._apply_topic_prefix(str(self.get_parameter('booster_odom_topic').value)),
             'imu': self._apply_topic_prefix(str(self.get_parameter('booster_imu_topic').value)),
             'joints': self._apply_topic_prefix(str(self.get_parameter('booster_joint_states_topic').value)),
+            'tf': self._apply_topic_prefix(str(self.get_parameter('booster_tf_topic').value)),
         }
         booster_dir = str(self.get_parameter('sim_booster_dir').value).strip() or None
         sim = BoosterMujocoSim(
@@ -834,8 +919,10 @@ class BoosterAdapterNode(Node):
                 if booster_mode == self._last_sent_booster_mode:
                     return False
                 self._last_sent_booster_mode = booster_mode
-        self._dispatcher.dispatch_discrete(self._make_change_mode_task(booster_mode))
-        return True
+        # Identical requests still waiting in the async queue are coalesced (see dispatch_discrete).
+        return self._dispatcher.dispatch_discrete(
+            self._make_change_mode_task(booster_mode), tag=('ChangeMode', booster_mode)
+        )
 
     def _trigger_safe_stop(self, target_mode: str, reason: str) -> None:
         was_kicking = self._kick_active_since_ns is not None
@@ -933,7 +1020,7 @@ class BoosterAdapterNode(Node):
         y = float(point_stamped.point.y)
         z = float(point_stamped.point.z)
         if frame == self.base_frame:
-            return point_in_base_to_gaze_angles(x, y, z)
+            return point_in_base_to_gaze_angles(x, y, z, self._head_pitch_height_m)
         if not frame or self._tf_buffer is None:
             return None
         try:
@@ -949,7 +1036,7 @@ class BoosterAdapterNode(Node):
             rx = x + q.w * tx + (q.y * tz - q.z * ty) + t.x
             ry = y + q.w * ty + (q.z * tx - q.x * tz) + t.y
             rz = z + q.w * tz + (q.x * ty - q.y * tx) + t.z
-            return point_in_base_to_gaze_angles(rx, ry, rz)
+            return point_in_base_to_gaze_angles(rx, ry, rz, self._head_pitch_height_m)
         except Exception:
             return None
 
@@ -1040,7 +1127,7 @@ class BoosterAdapterNode(Node):
                 self._kick_active_since_ns = None
                 self._dispatcher.dispatch_discrete(self.sdk.stop_visual_kick)
             self._state = PlatformStatus.STATE_GETUP
-            self._dispatcher.dispatch_discrete(self.sdk.get_up)
+            self._dispatcher.dispatch_discrete(self.sdk.get_up, tag=('GetUp',))
         elif msg.mode_request in mode_map:
             booster_mode, next_state = mode_map[msg.mode_request]
             if self._kick_active_since_ns is not None:
@@ -1114,11 +1201,14 @@ class BoosterAdapterNode(Node):
     # ----------------------------------------------------------- sensor relay
     def _publish_imu(self, msg: Imu) -> None:
         out = msg
-        if self._restamp_imu:
-            out = Imu()
-            out.header = msg.header
-            out.header.stamp = self.get_clock().now().to_msg()
-            if not out.header.frame_id:
+        frame = _normalize_frame(msg.header.frame_id, self._trunk_frame, self.base_frame)
+        if self._restamp_imu or frame != msg.header.frame_id:
+            out = Imu()  # a copy: the received message is not modified
+            out.header.stamp = (
+                self.get_clock().now().to_msg() if self._restamp_imu else msg.header.stamp
+            )
+            out.header.frame_id = frame
+            if self._restamp_imu and not out.header.frame_id:
                 out.header.frame_id = self.base_frame
             out.orientation = msg.orientation
             out.orientation_covariance = msg.orientation_covariance
@@ -1167,7 +1257,17 @@ class BoosterAdapterNode(Node):
             self._imu_raw_pub.publish(imu)
 
     def _on_rt_odom(self, msg: Odometry) -> None:
-        self._odom_pub.publish(msg)
+        parent = _normalize_frame(msg.header.frame_id, self._trunk_frame, self.base_frame)
+        child = _normalize_frame(msg.child_frame_id, self._trunk_frame, self.base_frame)
+        out = msg
+        if parent != msg.header.frame_id or child != msg.child_frame_id:
+            out = Odometry()  # a copy: the received message is not modified
+            out.header.stamp = msg.header.stamp
+            out.header.frame_id = parent
+            out.child_frame_id = child
+            out.pose = msg.pose
+            out.twist = msg.twist
+        self._odom_pub.publish(out)
         if not self._publish_odom_tf:
             return
         now = self.get_clock().now()
@@ -1183,7 +1283,7 @@ class BoosterAdapterNode(Node):
             if (msg.header.stamp.sec != 0 or msg.header.stamp.nanosec != 0)
             else now.to_msg()
         )
-        tf.header.frame_id = (msg.header.frame_id or '').strip() or self._odom_frame
+        tf.header.frame_id = parent or self._odom_frame
         tf.child_frame_id = self.base_frame
         tf.transform.translation.x = float(msg.pose.pose.position.x)
         tf.transform.translation.y = float(msg.pose.pose.position.y)

@@ -120,6 +120,7 @@ def _build_booster_nodes(context):
                 ros_arguments=['--log-level', arg('log_level')],
                 parameters=[{
                     'imu_topic': '/imu/data',
+                    'camera_info_topic': arg('camera_info_topic').perform(context),
                     'gaze_topic': '/platform/gaze_target',
                     'yaw_min_rad': yaw_min,
                     'yaw_max_rad': yaw_max,
@@ -200,6 +201,10 @@ def generate_launch_description():
         DeclareLaunchArgument('trip_on_imu_timeout', default_value=''),
         DeclareLaunchArgument('enable_action_mux', default_value='false', choices=['true', 'false']),
         DeclareLaunchArgument('enable_gaze_tracking', default_value='false', choices=['true', 'false']),
+        DeclareLaunchArgument(
+            'camera_info_topic', default_value='/camera/camera/color/camera_info',
+            description='enable_gaze_tracking:=true: CameraInfo topic for gaze_tracker_node',
+        ),
         DeclareLaunchArgument('log_level', default_value='info'),
         DeclareLaunchArgument(
             'ros_domain_id',
