@@ -75,3 +75,8 @@ the code:
 - Anything that runs on the real robot is tested in MuJoCo first; first runs on hardware are on
   a gantry with someone at the emergency stop.
 
+- **Robot and Jetson:** agents run only read-only commands there on their own (listing, reading
+  files, `ros2 topic echo/info/hz`, status checks). Anything that runs a program, moves the robot
+  or changes the robot (`deploy.py`, publishing topics, mode changes, copying files, starting
+  processes, sudo/systemctl) is described first, what it runs and what it does, and waits for the
+  user's explicit yes; one yes covers one command.
