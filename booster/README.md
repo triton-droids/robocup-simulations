@@ -108,7 +108,19 @@ that already understands walking. Starting it with a random critic would send
 the first updates in random directions.
 
 Use mjlab's Python environment from the repository root. Run every command from
-the repository root.
+the repository root. mjlab is a separate, unmodified checkout at the root (`mjlab/`,
+ignored by git) at the revision the Antioch runs used; `k1_mjlab` installs nothing
+of its own and runs from source with `PYTHONPATH=booster`. Once, with
+[uv](https://docs.astral.sh/uv/):
+
+```bash
+git clone https://github.com/mujocolab/mjlab.git mjlab
+git -C mjlab checkout a982b2105607524dd5f3567e12ae6cbc325113de
+(cd mjlab && uv sync)                  # mjlab/.venv: torch, mujoco-warp, rsl-rl, ...
+```
+
+This is not one of the ProtoMotions environments (`.venv-mujoco`, `.venv-newton`,
+`.venv-isaaclab`) in the top-level README: the two stacks pin different packages.
 
 ```bash
 export PYTHONPATH=booster MUJOCO_GL=disable
@@ -293,3 +305,30 @@ use.
 ```bash
 mjlab/.venv/bin/python -m unittest booster/tests/test_k1_clips.py   # format, poses vs the K1 model
 ```
+
+## Antioch (cloud GPU)
+
+The repository is an Antioch project (`antioch.yaml` at the root): an RTX PRO 6000
+session whose image (`antioch/Dockerfile`) is Antioch's base engine plus mjlab at the
+pinned revision in `/opt/mjlab` (`$MJLAB_PYTHON`, `MUJOCO_GL=egl`). Before every
+command your local `booster/` is copied to `/workspace/project/booster` and kept in
+sync while a command is attached. Nothing comes back by itself: copy results out with
+`antioch service cp` before releasing the session, which deletes its files.
+
+Run these on your computer from the repository root, signed in (`antioch auth login`).
+The session sets its own `PYTHONPATH` for every command, so each command exports it
+first. A run lives as long as the `antioch service exec` that started it: keep that
+terminal open.
+
+```bash
+antioch session new --idle-timeout 2h       # first time or after a Dockerfile change: builds the image
+antioch service exec --no-tty -- bash -c 'cd /workspace/project && export PYTHONPATH=/workspace/project/booster \
+    && mkdir -p runs && $MJLAB_PYTHON -u -m k1_mjlab.scripts.train Booster-K1-Kick --env.scene.num-envs 4096 \
+    --agent.logger tensorboard --agent.run-name my_run 2>&1 | tee runs/train_my_run.log'
+antioch service cp sim:/workspace/project/logs/rsl_rl/<experiment>/<run> runs/antioch/<experiment>/<run>
+antioch session release                     # stops billing, deletes the session's files
+```
+
+TensorBoard: run `$MJLAB_PYTHON -m tensorboard.main --logdir logs/rsl_rl --host 0.0.0.0
+--port 6006` in the session, then `antioch service ports --bind sim.tensorboard=127.0.0.1:6006 --serve`
+locally and open http://127.0.0.1:6006.

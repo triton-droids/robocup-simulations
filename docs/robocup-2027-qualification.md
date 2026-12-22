@@ -75,7 +75,7 @@ The call's **recommended skills** for the video, with our status:
 
 | Skill | Status on the K1 |
 |---|---|
-| Find a ball at an unknown position | Not started on the K1. Ball detection exists for our own robot (`humanoid_vision` on `main`, `perception/humanoid_ball_chase` on `feat/platform-abstraction`) |
+| Find a ball at an unknown position | Not started on the K1. Ball detection exists for our own robot in `triton-droids/embedded` (`humanoid_vision` on `main`, `perception/humanoid_ball_chase` on `feat/platform-abstraction`). Field localization: branch `localization` of this repo, not merged yet |
 | Walk to the ball | Booster's walk works in simulation (`booster/k1_walk.py`); first runs on the robot via `booster_deploy` are pending. A ball-relative walk controller still needs writing |
 | Line up at the ball to kick | Stance gate works in simulation (`booster/k1_mjlab/stance_gate.py`). It needs an approach that puts the ball within ~10 cm of the clip's strike point |
 | Kick the ball towards the goal | `booster/policies/k1_kick.pt`, **simulation only**. It can't aim yet (Stage 3 is set up but not trained), and it was trained with no robot randomization, on a size 1 ball, on a flat floor |
@@ -123,7 +123,7 @@ kick clips made from our own videos, the stance gate, and the kick success table
 
 These aren't needed to qualify, but the robot can't play a game without them.
 
-- [ ] **GameController client** on every robot. No branch of this repo has one yet. Protocol (header `RoboCupGameControlData.h`, struct version 20):
+- [ ] **GameController client** on every robot. Neither this repo nor `triton-droids/embedded` has one yet. Protocol (header `RoboCupGameControlData.h`, struct version 20):
   - Receive the control messages: UDP broadcast, port **3838**, 2 Hz (5 Hz while play is stopped), header `RGme`
   - Send status messages: UDP unicast to the GameController, port **3939**, between **0.5 and 2 Hz**, header `RGrt`, return struct version 4
   - After a `playing` transition the messages may keep showing the old state for up to 10 s; the robot must cope with that
