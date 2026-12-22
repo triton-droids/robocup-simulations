@@ -18,7 +18,7 @@ K1 code lives in this repository.
 
 | Path | What it is |
 |---|---|
-| `booster/ros/booster_sdk_client/` | No ROS imports: `B1LocoClient` API ids, modes and JSON bodies (`sdk_protocol.py`), the `python_sdk` and `ros2_rpc` backends (`sdk_real.py`, lazy imports), a dry-run stub (`sdk_stub.py`), and the capability manifests (`caps/platform_caps_*.yaml`, loaded by `caps.py`) |
+| `booster/ros/booster_sdk_client/` | No ROS imports: `B1LocoClient` API ids, modes and JSON bodies (`sdk_protocol.py`), the `python_sdk` and `ros2_rpc` backends (`sdk_real.py`, lazy imports), a dry-run stub (`sdk_stub.py`), a simulated K1 (`sdk_mujoco.py`), and the capability manifests (`caps/platform_caps_*.yaml`, loaded by `caps.py`) |
 | `booster/ros/booster_platform_adapter/` | The ROS 2 node (`adapter_node.py`), its launch files, the Booster safety config, and `scripts/check_booster_host.py` (first-boot check of the SDK, DDS settings and topics on the robot) |
 
 Backends (`sdk_backend`):
@@ -30,6 +30,7 @@ Backends (`sdk_backend`):
 - `ros2_rpc`: `booster_msgs/msg/RpcReqMsg` on `LocoApiTopicReq`, the wire format of
   `robocup_demo`'s `src/brain/src/robot_client.cpp`.
 - `auto` (with `dry_run:=false`): `python_sdk`, then `ros2_rpc`.
+- `mujoco` (with `dry_run:=false`): a simulated K1, see below. Never chosen by `auto`.
 
 ## Interface mapping
 
@@ -84,6 +85,37 @@ ros2 launch booster_platform_adapter booster_robot.launch.py \
   platform_model:=booster_k1 dry_run:=false sdk_backend:=ros2_rpc use_soccer_mode:=true
 ```
 
+## Simulated K1 (`sdk_backend:=mujoco`)
+
+`booster_sdk_client/sdk_mujoco.py` answers the same calls with a K1 in MuJoCo: Booster's walk
+(`booster/k1_walk.py`, `k1_walk.pt`, 50 Hz policy, 500 Hz joint PD) on the K1 MJCF, stepped in real
+time (`sim_realtime_factor`). It publishes `rt/odom`, `rt/imu/data` and `rt/joint_states`, which
+the adapter relays as on the robot, so the stack above the adapter runs unchanged. It is not
+Booster's firmware:
+
+| Call | In the simulation |
+| --- | --- |
+| `ChangeMode` | `kPrepare` stands (walk policy, zero command); `kWalking`/`kSoccer` follow `Move`; `kDamping` is joint damping only; `kCustom` holds the default pose. Refused while fallen |
+| `Move` | Clipped to the ranges `k1_walk.pt` was trained on; ignored outside `kWalking`/`kSoccer` |
+| `RotateHead` | Head joints with the walk's head PD gains |
+| `GetUp` | A fallen robot is put back standing at its x, y and yaw (no get-up motion) |
+| `VisualKick` | Recorded only: there is no Booster kick to run |
+| fall (tilt > 60 degrees) | Switches to `kDamping`, as Booster's fall protection does |
+
+The ROS Python (3.10 on Humble) must import `mujoco` and `torch`. One way:
+
+```bash
+uv venv --python /usr/bin/python3 --system-site-packages ~/k1_sim_venv
+uv pip install --python ~/k1_sim_venv/bin/python --index-url https://download.pytorch.org/whl/cpu torch
+uv pip install --python ~/k1_sim_venv/bin/python mujoco "numpy<2"
+export PYTHONPATH=~/k1_sim_venv/lib/python3.10/site-packages:$PYTHONPATH   # after sourcing ROS
+ros2 launch booster_platform_adapter booster_adapter.launch.py dry_run:=false sdk_backend:=mujoco
+```
+
+It finds `k1_walk.py` through `sim_booster_dir`, then `$K1_BOOSTER_DIR`, then its own place in
+a source tree (`colcon build --symlink-install`). The e-stop is required as on the robot: publish
+`/safety/estop` = `false` (latched QoS) before actions are accepted.
+
 ## Tests
 
 ```bash
@@ -92,3 +124,6 @@ PYTHONPATH=booster/ros/booster_sdk_client python3 -m pytest booster/ros/booster_
 # After sourcing the workspace above (starts the adapter through ros2 launch)
 python3 -m pytest booster/ros/booster_platform_adapter/test
 ```
+
+The simulation tests (`test_sdk_mujoco.py`, `test_adapter_drives_mujoco_k1_end_to_end`) skip
+when `mujoco` or `torch` cannot be imported; run them with the Python above.

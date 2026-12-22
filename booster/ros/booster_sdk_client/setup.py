@@ -19,7 +19,7 @@ setup(
     zip_safe=False,
     maintainer='rcli',
     maintainer_email='rul039@ucsd.edu',
-    description='Booster K1/T1 SDK client without ROS imports.',
+    description='Booster K1/T1 SDK client without ROS imports, and a MuJoCo K1 behind the same calls.',
     license='MIT',
     tests_require=['pytest'],
 )

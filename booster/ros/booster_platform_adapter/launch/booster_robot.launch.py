@@ -55,6 +55,8 @@ def _build_booster_nodes(context):
                 'platform_model': model,
                 'dry_run': _flag(context, 'dry_run'),
                 'sdk_backend': arg('sdk_backend').perform(context),
+                'sim_booster_dir': arg('sim_booster_dir').perform(context),
+                'sim_realtime_factor': float(arg('sim_realtime_factor').perform(context)),
                 'sdk_domain_id': int(arg('sdk_domain_id').perform(context)),
                 'network_interface': arg('network_interface').perform(context),
                 'robot_name': arg('robot_name').perform(context),
@@ -158,8 +160,16 @@ def generate_launch_description():
         ),
         DeclareLaunchArgument(
             'sdk_backend', default_value='auto',
-            choices=['auto', 'stub', 'python_sdk', 'ros2_rpc'],
-            description='Booster SDK transport when dry_run:=false',
+            choices=['auto', 'stub', 'python_sdk', 'ros2_rpc', 'mujoco'],
+            description='Booster SDK transport when dry_run:=false (mujoco: a simulated K1, no robot)',
+        ),
+        DeclareLaunchArgument(
+            'sim_booster_dir', default_value='',
+            description='sdk_backend:=mujoco: robocup-simulations/booster (default: $K1_BOOSTER_DIR or the source tree)',
+        ),
+        DeclareLaunchArgument(
+            'sim_realtime_factor', default_value='1.0',
+            description='sdk_backend:=mujoco: simulation speed relative to real time',
         ),
         DeclareLaunchArgument('sdk_domain_id', default_value='0'),
         DeclareLaunchArgument('network_interface', default_value=''),

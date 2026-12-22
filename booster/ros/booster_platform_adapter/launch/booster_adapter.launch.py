@@ -20,8 +20,17 @@ def generate_launch_description():
         ),
         DeclareLaunchArgument(
             'sdk_backend', default_value='auto',
-            choices=['auto', 'stub', 'python_sdk', 'ros2_rpc'],
-            description='Backend when dry_run:=false (auto tries python_sdk then ros2_rpc)',
+            choices=['auto', 'stub', 'python_sdk', 'ros2_rpc', 'mujoco'],
+            description='Backend when dry_run:=false (auto tries python_sdk then ros2_rpc; '
+                        'mujoco: a simulated K1, no robot)',
+        ),
+        DeclareLaunchArgument(
+            'sim_booster_dir', default_value='',
+            description='sdk_backend:=mujoco: robocup-simulations/booster (default: $K1_BOOSTER_DIR or the source tree)',
+        ),
+        DeclareLaunchArgument(
+            'sim_realtime_factor', default_value='1.0',
+            description='sdk_backend:=mujoco: simulation speed relative to real time',
         ),
         DeclareLaunchArgument(
             'sdk_domain_id', default_value='0',
@@ -64,12 +73,14 @@ def generate_launch_description():
                 'platform_model': arg('platform_model'),
                 'dry_run': ParameterValue(arg('dry_run'), value_type=bool),
                 'sdk_backend': arg('sdk_backend'),
+                'sim_booster_dir': arg('sim_booster_dir'),
+                'sim_realtime_factor': ParameterValue(arg('sim_realtime_factor'), value_type=float),
                 'sdk_domain_id': ParameterValue(arg('sdk_domain_id'), value_type=int),
                 'network_interface': arg('network_interface'),
                 'robot_name': arg('robot_name'),
                 'use_soccer_mode': ParameterValue(arg('use_soccer_mode'), value_type=bool),
                 'estop_mode': arg('estop_mode'),
-                'require_estop_mode': arg('require_estop_mode'),
+                'require_estop_mode': ParameterValue(arg('require_estop_mode'), value_type=str),
                 'caps_file': arg('caps_file'),
             }],
         ),

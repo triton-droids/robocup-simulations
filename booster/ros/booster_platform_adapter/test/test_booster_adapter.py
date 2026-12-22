@@ -567,3 +567,91 @@ def test_booster_robot_launch_evaluates_without_embedded_packages():
             ) if isinstance(v, list) else str(v)
             nodes.add((perform(pkg), perform(exe)))
     assert ('booster_platform_adapter', 'booster_adapter_node') in nodes
+
+
+def test_adapter_drives_mujoco_k1_end_to_end():
+    """HighLevelAction topic -> adapter -> simulated K1 walking -> rt/odom -> adapter -> /odom.
+
+    sdk_backend:=mujoco runs Booster's walk on the K1 MJCF (booster_sdk_client/sdk_mujoco.py),
+    in real time. Needs mujoco and torch; skipped without them.
+    """
+    pytest.importorskip('mujoco')
+    pytest.importorskip('torch')
+    from booster_sdk_client.sdk_protocol import RobotMode
+
+    from rclpy.executors import SingleThreadedExecutor
+
+    rclpy.init(args=['--ros-args', '-p', 'dry_run:=false', '-p', 'sdk_backend:=mujoco'])
+    try:
+        adapter = BoosterAdapterNode()
+        sim = adapter.sdk
+        ctx_node = rclpy.create_node('booster_sim_probe')
+        executor = SingleThreadedExecutor()
+        executor.add_node(adapter)
+        executor.add_node(ctx_node)
+        odom = {'n': 0, 'x0': None, 'x': None}
+        joints = {'names': None}
+        status = {'state': None}
+
+        def on_odom(msg):
+            odom['n'] += 1
+            if odom['x0'] is None:
+                odom['x0'] = msg.pose.pose.position.x
+            odom['x'] = msg.pose.pose.position.x
+
+        ctx_node.create_subscription(Odometry, '/odom', on_odom, 10)
+        ctx_node.create_subscription(JointState, '/joint_states', lambda m: joints.__setitem__('names', list(m.name)), 10)
+        ctx_node.create_subscription(PlatformStatus, '/platform/status', lambda m: status.__setitem__('state', m.state), 10)
+        latched = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE,
+                             durability=DurabilityPolicy.TRANSIENT_LOCAL)  # as safety_node publishes it
+        estop_pub = ctx_node.create_publisher(Bool, '/safety/estop', latched)
+        action_pub = ctx_node.create_publisher(HighLevelAction, '/platform/high_level_action', 10)
+
+        def spin_for(seconds: float, action: HighLevelAction | None = None) -> None:
+            end = time.monotonic() + seconds
+            next_pub = 0.0
+            while time.monotonic() < end:
+                now = time.monotonic()
+                if now >= next_pub:  # 20 Hz, like action_mux
+                    estop_pub.publish(Bool(data=False))
+                    if action is not None:
+                        valid_ns = adapter.get_clock().now().nanoseconds + 300_000_000
+                        action.valid_until.sec = valid_ns // 1_000_000_000
+                        action.valid_until.nanosec = valid_ns % 1_000_000_000
+                        action_pub.publish(action)
+                    next_pub = now + 0.05
+                executor.spin_once(timeout_sec=0.01)
+
+        try:
+            spin_for(1.0)  # estop clear, robot standing in kPrepare
+            assert sim.get_mode() == RobotMode.kPrepare
+            assert joints['names'] is not None and len(joints['names']) == 22
+
+            walk = HighLevelAction()
+            walk.header.frame_id = 'base_footprint'
+            walk.mode_request = HighLevelAction.MODE_WALK
+            walk.velocity_valid = True
+            walk.vx = 0.5
+            start = sim.state()
+            spin_for(4.0, walk)
+            moved = sim.state()
+            diag = (f'calls={[c.formatted for c in sim.calls][-6:]} actions={adapter._actions_received} '
+                    f'expired={adapter._actions_expired} estop={adapter._estop_active} state={adapter._state}')
+            assert sim.get_mode() == RobotMode.kWalking, diag
+            assert not moved.fallen
+            assert moved.base_pos[0] - start.base_pos[0] > 1.0  # 0.5 m/s for 4 s, minus start-up
+            assert odom['n'] > 50 and odom['x'] - odom['x0'] > 1.0  # relayed rt/odom
+            assert status['state'] == PlatformStatus.STATE_WALK
+
+            # Fail-closed estop: Move(0,0,0) and ChangeMode(kDamping) reach the simulated robot.
+            adapter._on_estop(Bool(data=True))
+            assert adapter.flush_sdk_dispatch(timeout_s=1.0)
+            assert sim.get_mode() == RobotMode.kDamping
+            assert sim.state().command == (0.0, 0.0, 0.0)
+        finally:
+            executor.shutdown()
+            ctx_node.destroy_node()
+            adapter.destroy_node()
+        assert sim._thread is None  # destroy_node stopped the simulation
+    finally:
+        rclpy.shutdown()

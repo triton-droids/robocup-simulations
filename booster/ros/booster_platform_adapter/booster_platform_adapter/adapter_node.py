@@ -72,7 +72,7 @@ from booster_sdk_client.sdk_real import BoosterPythonSdkClient, BoosterRos2RpcCl
 from booster_sdk_client.sdk_stub import BoosterSdkInterface, BoosterSdkStub
 
 _VALID_MODELS = ('booster_k1', 'booster_t1')
-_VALID_BACKENDS = ('auto', 'stub', 'python_sdk', 'ros2_rpc')
+_VALID_BACKENDS = ('auto', 'stub', 'python_sdk', 'ros2_rpc', 'mujoco')
 _VALID_TRI_MODES = ('auto', 'true', 'false')
 _VALID_ESTOP_MODES = ('kDamping', 'kPrepare')
 
@@ -346,6 +346,10 @@ class BoosterAdapterNode(Node):
         self.declare_parameter('dry_run', True)
         self.declare_parameter('sdk_backend', 'auto')
         self.declare_parameter('sdk_domain_id', 0)
+        # sdk_backend:=mujoco (with dry_run:=false): a simulated K1 running Booster's walk
+        # (booster_sdk_client/sdk_mujoco.py). sim_booster_dir: robocup-simulations/booster.
+        self.declare_parameter('sim_booster_dir', '')
+        self.declare_parameter('sim_realtime_factor', 1.0)
         self.declare_parameter('network_interface', '')
         self.declare_parameter('robot_name', '')
         self.declare_parameter('use_soccer_mode', False)
@@ -680,6 +684,8 @@ class BoosterAdapterNode(Node):
     def _create_sdk_client(self, backend: str) -> BoosterSdkInterface:
         if backend == 'stub':
             return BoosterSdkStub(logger=lambda msg: self.get_logger().info(msg))
+        if backend == 'mujoco':
+            return self._create_mujoco_sim()
 
         vk_str = str(self.get_parameter('visual_kick_version').value).strip().lower()
         gu_str = str(self.get_parameter('get_up_version').value).strip().lower()
@@ -736,6 +742,27 @@ class BoosterAdapterNode(Node):
             'dry_run:=false requested real Booster SDK backend, but none could initialize:\n  - '
             + '\n  - '.join(errors)
         )
+
+    def _create_mujoco_sim(self) -> BoosterSdkInterface:
+        from booster_sdk_client.sdk_mujoco import BoosterMujocoSim
+
+        # The simulator publishes the rt/ topics this node relays, under the same names.
+        self._topic_prefix = str(self.get_parameter('booster_topic_prefix').value).strip()
+        topics = {
+            'odom': self._apply_topic_prefix(str(self.get_parameter('booster_odom_topic').value)),
+            'imu': self._apply_topic_prefix(str(self.get_parameter('booster_imu_topic').value)),
+            'joints': self._apply_topic_prefix(str(self.get_parameter('booster_joint_states_topic').value)),
+        }
+        booster_dir = str(self.get_parameter('sim_booster_dir').value).strip() or None
+        sim = BoosterMujocoSim(
+            booster_dir=booster_dir,
+            realtime_factor=float(self.get_parameter('sim_realtime_factor').value),
+            ros_node=self,
+            topics=topics,
+            logger=lambda m: self.get_logger().info(m),
+        )
+        self.get_logger().warn(f'SIMULATED K1 (MuJoCo, {sim.booster_dir}): no robot is driven')
+        return sim
 
     def _setup_optional_booster_status_subs(self) -> None:
         """Subscribe to rt/fall_down, rt/battery_state, and rt/low_state when booster_interface exists."""
@@ -1344,6 +1371,9 @@ class BoosterAdapterNode(Node):
                 pass
             finally:
                 self._dispatcher.close(timeout_s=0.5)
+                close = getattr(self.sdk, 'close', None)  # the MuJoCo backend's sim thread
+                if callable(close):
+                    close()
         return super().destroy_node()
 
 

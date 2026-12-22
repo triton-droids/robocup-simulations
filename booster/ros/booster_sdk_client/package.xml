@@ -3,7 +3,7 @@
 <package format="3">
   <name>booster_sdk_client</name>
   <version>0.1.0</version>
-  <description>Booster K1/T1 SDK client without ROS imports: B1LocoClient protocol constants, python_sdk and ros2_rpc backends (lazy imports), a dry-run stub, and the platform capability manifests.</description>
+  <description>Booster K1/T1 SDK client without ROS imports: B1LocoClient protocol constants, python_sdk and ros2_rpc backends (lazy imports), a dry-run stub, a MuJoCo K1 running Booster's walk (sdk_mujoco.py; needs mujoco and torch, which are optional), and the platform capability manifests.</description>
   <maintainer email="rul039@ucsd.edu">rcli</maintainer>
   <license>MIT</license>
 
