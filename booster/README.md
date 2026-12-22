@@ -23,6 +23,7 @@ was trained with a size 1 ball on a flat floor.
 | `motions/*.pt` | Retargeted K1 kick clips (50 Hz), made from our own videos | ours, `~/UCSD/droid/models` (`kick.sh`) |
 | `tests/` | Checks that `k1_mjlab` matches the contract and `k1_walk.py` | ours |
 | `booster_deploy/` | Submodule: our fork of Booster's deployment code, runs policies on the robot | `triton-droids/booster_deploy` (Apache-2.0), forked at `7bb1462`, our work on branch `k1-kick` |
+| `ros/` | ROS 2 platform packages (`booster_sdk_client`, `booster_platform_adapter`) bridging `triton-droids/embedded` to Booster's high-level API, plus `sdk_backend:=mujoco` simulated K1 — see [ros/booster_platform_adapter/README.md](ros/booster_platform_adapter/README.md) | ours (moved from `triton-droids/embedded`) |
 
 After cloning, fetch the submodule with `git submodule update --init booster/booster_deploy`.
 `git submodule update --remote booster/booster_deploy` moves it to the latest `k1-kick`.
