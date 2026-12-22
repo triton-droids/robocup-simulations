@@ -111,6 +111,13 @@ def _build_booster_nodes(context):
         yaw_max = float(head_caps.get('yaw_max_rad') if head_caps.get('yaw_max_rad') is not None else 1.0)
         pitch_min = float(head_caps.get('pitch_min_rad') if head_caps.get('pitch_min_rad') is not None else -0.3)
         pitch_max = float(head_caps.get('pitch_max_rad') if head_caps.get('pitch_max_rad') is not None else 0.8)
+        camera_info_topic = arg('camera_info_topic').perform(context).strip()
+        if not camera_info_topic:
+            camera_info_topic = (
+                '/StereoNetNode/stereonet_depth/camera_info'
+                if model == 'booster_k1'
+                else '/camera/camera/color/camera_info'
+            )
         actions.append(
             Node(
                 package='humanoid_vision',
@@ -120,7 +127,7 @@ def _build_booster_nodes(context):
                 ros_arguments=['--log-level', arg('log_level')],
                 parameters=[{
                     'imu_topic': '/imu/data',
-                    'camera_info_topic': arg('camera_info_topic').perform(context),
+                    'camera_info_topic': camera_info_topic,
                     'gaze_topic': '/platform/gaze_target',
                     'yaw_min_rad': yaw_min,
                     'yaw_max_rad': yaw_max,
@@ -202,8 +209,8 @@ def generate_launch_description():
         DeclareLaunchArgument('enable_action_mux', default_value='false', choices=['true', 'false']),
         DeclareLaunchArgument('enable_gaze_tracking', default_value='false', choices=['true', 'false']),
         DeclareLaunchArgument(
-            'camera_info_topic', default_value='/camera/camera/color/camera_info',
-            description='enable_gaze_tracking:=true: CameraInfo topic for gaze_tracker_node',
+            'camera_info_topic', default_value='',
+            description='enable_gaze_tracking:=true: CameraInfo topic for gaze_tracker_node (empty: /StereoNetNode/stereonet_depth/camera_info on booster_k1, /camera/camera/color/camera_info on booster_t1)',
         ),
         DeclareLaunchArgument('log_level', default_value='info'),
         DeclareLaunchArgument(

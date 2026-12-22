@@ -29,15 +29,15 @@ head:
   max_pitch_speed_rad_s: null  # TODO: verify RotateHead pitch speed limit on physical K1
 
 camera:
-  model: "Intel RealSense D435i / Booster Stereo (TODO: confirm active RoboCup sensor)"
-  color_width: 1280      # TODO: verify active camera profile on physical K1
-  color_height: 720      # TODO: verify active camera profile on physical K1
-  color_fps: 30          # TODO: verify active camera FPS on physical K1
-  depth_width: 640       # TODO: verify active depth profile on physical K1
-  depth_height: 480      # TODO: verify active depth profile on physical K1
-  depth_fps: 30          # TODO: verify active depth FPS on physical K1
-  hfov_deg: null         # TODO: measure or confirm calibrated HFOV on physical K1
-  vfov_deg: null         # TODO: measure or confirm calibrated VFOV on physical K1
+  model: "D-Robotics X5 Wide-Angle Stereo (CAMERA_Model_BOOSTER_MIPI, no head IMU)"
+  color_width: 544       # Normal mode (robocup_demo vision.yaml); X5CameraClient supports HighResolution mode
+  color_height: 488
+  color_fps: 30          # Default 30 fps (v1.8.1+ Edu/Pro firmware supports 30/60 fps)
+  depth_width: 544       # /StereoNetNode/stereonet_depth (16UC1 mm, aligned to rectified left image)
+  depth_height: 488
+  depth_fps: 30
+  hfov_deg: 105.0        # RoboCup K1 D-Robotics wide-angle stereo spec
+  vfov_deg: 94.0
 
 kick:
   supported: true        # B1LocoClient::VisualKick + rt/kick_ball

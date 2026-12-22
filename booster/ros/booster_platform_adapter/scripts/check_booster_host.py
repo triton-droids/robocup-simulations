@@ -29,7 +29,7 @@ _MODULES = (
 )
 
 _TOPIC_PATTERNS = re.compile(
-    r'imu|low_state|odom|tf|fall|battery|locoapi|kick|camera|color|depth|zed',
+    r'imu|low_state|odom|tf|fall|battery|locoapi|kick|camera|color|depth|zed|stereonet|rectif|x5camera',
     re.IGNORECASE,
 )
 
