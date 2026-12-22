@@ -25,5 +25,12 @@ Booster-K1-Kick run kick_swing15_v1 (model_4999), trained on clip
 kick_R_p000_t01_swing15 (the swing 1.5x faster). Walk part = k1_walk.pt.
 Booster-K1-Kick-Aim starts from it, and every tool uses it by default.
 
-The kick policies name their clip under the key "clip" (k1_kick.pt:
-kick_R_p000_t01_swing15; k1_kick_v1.pt: kick_R_p000_t01).
+k1_kick_aim.pt is ours, the aimed kick: the gated actor and critic of
+Booster-K1-Kick-Aim run kick_aim_v1 (model_4999), started from k1_kick.pt,
+same clip. It follows the aim input (k1_mjlab/kick.py, aim within +-15 deg)
+and kicks harder. It is not the default: it uses the ball observation
+through the strike (it needs a tracked ball, not a fixed estimate) and
+falls more often after a walk stop than k1_kick.pt.
+
+The kick policies name their clip under the key "clip" (k1_kick.pt and
+k1_kick_aim.pt: kick_R_p000_t01_swing15; k1_kick_v1.pt: kick_R_p000_t01).
