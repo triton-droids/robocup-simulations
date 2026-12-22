@@ -32,6 +32,26 @@ Joint limits (URDF on the robot, `/opt/booster/Gait/configs/booster_assets/robot
 | Ankle pitch | −0.87 … 0.345 | 17.6 | 38.3 |
 | Ankle roll | ±0.345 | 17.6 | 38.3 |
 
+**Ankles are a parallel linkage.** Each ankle has two 38.3 N·m motors (`ankle_drive_a`,
+`ankle_drive_b`) that push the foot through rods; pitch and roll share them. Booster's firmware
+simulates this (`/opt/booster/Gait/configs/booster_assets/robots/K1/K1_22dof_parallel.xml`).
+Our training model (`booster/assets/K1/K1_22dof.xml`, identical to Booster's serial model)
+gives each axis its own 38.3 N·m. Torque the linkage can really give, from Booster's parallel
+model (all motor effort to one axis; less when both axes are loaded):
+
+| Ankle pose (pitch, roll) rad | Max pitch torque | Max roll torque |
+|---|---|---|
+| −0.25, 0 (our stand) | 56 N·m | 30 N·m |
+| 0, 0 | 58 N·m | 38 N·m |
+| −0.6, −0.3 | 40 N·m | 18 N·m |
+| 0.3, 0 | 60 N·m | 47 N·m |
+
+So the serial model underestimates ankle pitch torque and overestimates roll torque, by about
+20 % at the stand pose and up to half with the foot pointed down and rolled. Booster's parallel
+model also has damping 0.2 on the ankle joints and 0.1 on the drive motors, which ours lacks.
+`/low_state`'s `motor_state_parallel` reports the two drive motors; `motor_state_serial`
+reports pitch and roll.
+
 Battery: 48 V class (50.7 V, 77.5 % when measured). Booster gives the Geek a 2 Ah pack and
 about 20 min of walking at 1.1 m/s; other sources say 30-80 min. Time it ourselves.
 

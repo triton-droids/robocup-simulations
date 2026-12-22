@@ -20,6 +20,8 @@ was trained with a size 1 ball on a flat floor.
 | `bhuman_k1.py` | Runs B-Human's networks in MuJoCo, fed as their robot code feeds them | ours, from B-Human's `WalkingEngine.cpp` |
 | `deploy_sim.py` | Rehearses a `booster_deploy` task in MuJoCo, headless, with the robot's code path; `--hang` welds the trunk (gantry), `--track` prints per-joint tracking and torque | ours |
 | `walk_robustness.py` | Booster's walk against B-Human's under latency, friction, mass, gain, push and sensor errors | ours |
+| `sysid/record.py` | Runs on the robot: records `/low_state` and `/joint_ctrl` (subscribes only) for system identification | ours |
+| `sysid/fit.py` | Fits armature, damping, friction, kp scale per joint and the latency to a recording; `--write-mjcf` | ours |
 | `k1_contract.py` | The policy contract: joint order, default pose, gains, scales | ours, from `booster_deploy` |
 | `k1_walk.py` | Runs `k1_walk.pt` in MuJoCo with no dependency on `booster_deploy` | ours |
 | `k1_export.py` | Exports a kick policy and its clip for the robot (TorchScript + npz, no mjlab needed) | ours |
@@ -398,6 +400,30 @@ PYTHONPATH=booster mjlab/.venv/bin/python booster/deploy_sim.py --task k1_sysid_
 PYTHONPATH=booster mjlab/.venv/bin/python booster/deploy_sim.py --task k1_sysid_chirp --handover --hang --track \
     --set amplitude_scale=0.3 --set joints=legs --set max_freq=4.0
 ```
+
+### Fitting the simulation to our robot
+
+`sysid/record.py` runs on the robot beside any task and only subscribes: joint
+states (serial and the ankles' drive motors), IMU and motor temperatures from
+`/low_state` (~485 Hz), and every command on `/joint_ctrl`. It writes a part
+file every 30 s under `~/triton/logs/sysid/<time>/`. `sysid/fit.py` replays a
+recording's commands on a hanging copy of `assets/K1/K1_22dof.xml` with the
+motors' PD law and fits each excited joint's armature, damping, frictionloss
+and kp scale, and one latency (profiled: at a wrong latency the joint
+parameters compensate). `--selftest` recovers known parameters from a synthetic
+recording (within 3 %). The data to fit comes from `k1_sysid_chirp` on the
+gantry; walking logs are for checking the fitted model.
+
+```bash
+# on the robot, in a second shell, while the task runs
+source ~/triton/env.sh && taskset -c 3 python ~/triton/sysid/record.py --note "chirp legs 0.3x, hanging"
+# back here
+rsync -av booster@192.168.10.102:~/triton/logs/sysid/ logs/sysid/
+PYTHONPATH=booster mjlab/.venv/bin/python booster/sysid/fit.py logs/sysid/<time> --write-mjcf
+```
+
+The fit uses the serial ankle joints our training uses; on the robot the ankles
+are a parallel linkage, see `docs/k1-robot-reference.md`.
 
 ## Kick clips
 
