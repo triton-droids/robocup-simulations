@@ -18,14 +18,14 @@ was trained with a size 1 ball on a flat floor.
 | `policies/k1_kick_v1.pt`, `*_critic*.pt` | The first kick (clip `kick_R_p000_t01`) and the critics training starts from | ours |
 | `policies/bhuman/*.onnx` | B-Human's K1 walk and kicks (RoboCup 2026), to compare with ours | B-Human (their license), see `policies/bhuman/UPSTREAM.txt` |
 | `bhuman_k1.py` | Runs B-Human's networks in MuJoCo, fed as their robot code feeds them | ours, from B-Human's `WalkingEngine.cpp` |
-| `deploy_sim.py` | Rehearses a `booster_deploy` task in MuJoCo, headless, with the robot's code path | ours |
+| `deploy_sim.py` | Rehearses a `booster_deploy` task in MuJoCo, headless, with the robot's code path; `--hang` welds the trunk (gantry), `--track` prints per-joint tracking and torque | ours |
 | `walk_robustness.py` | Booster's walk against B-Human's under latency, friction, mass, gain, push and sensor errors | ours |
 | `k1_contract.py` | The policy contract: joint order, default pose, gains, scales | ours, from `booster_deploy` |
 | `k1_walk.py` | Runs `k1_walk.pt` in MuJoCo with no dependency on `booster_deploy` | ours |
 | `k1_export.py` | Exports a kick policy and its clip for the robot (TorchScript + npz, no mjlab needed) | ours |
 | `k1_mjlab/` | The K1 as an mjlab training environment, and critic training for `k1_walk.pt` | ours |
 | `motions/*.pt` | Retargeted K1 kick clips (50 Hz), made from our own videos | ours, `~/UCSD/droid/models` (`kick.sh`) |
-| `tests/` | Checks that `k1_mjlab` matches the contract and `k1_walk.py` | ours |
+| `tests/` | Checks that `k1_mjlab` matches the contract and `k1_walk.py`, and the `booster_deploy` tasks in MuJoCo | ours |
 | `booster_deploy/` | Submodule: our fork of Booster's deployment code, runs policies on the robot | `triton-droids/booster_deploy` (Apache-2.0), forked at `7bb1462`, our work on branch `k1-kick` |
 
 After cloning, fetch the submodule with `git submodule update --init booster/booster_deploy`.
@@ -379,6 +379,25 @@ PYTHONPATH=booster mjlab/.venv/bin/python booster/deploy_sim.py --task k1_bhuman
 (`booster_deploy/tasks/bhuman/`): their gains, stand pose and command limits
 (1.0 m/s forward, 0.5 back and sideways, 120 deg/s), arms held still. On the
 robot: `python scripts/deploy.py --task k1_bhuman_walk` from `booster_deploy`.
+
+`k1_sysid_chirp` (`booster_deploy/tasks/sysid/`) is for system identification
+and **only for a robot hanging on a gantry**, feet off the ground, someone at
+the emergency stop. No network: it holds `k1_bhuman_walk`'s stand pose and
+gains and moves one joint at a time (both sides of a pitch joint together),
+head, then arms, then legs: a chirp from 0.3 to 6 Hz and position steps,
+then holds the stand pose until Ctrl+C. It prints its schedule and length
+when it starts. `k1_sysid_chirp_legs_0p3x` is the same with the legs only at
+0.3x amplitude, for the first run on the robot. X moves the robot to the
+stand pose (`prepare_mode` "standing"), A starts the schedule, Ctrl+C drops
+it into damping mode. `--set` changes the policy's fields in the rehearsal
+(`amplitude_scale`, `joints`, `max_freq`, ...); on the robot, register a task
+with the fields changed.
+
+```bash
+PYTHONPATH=booster mjlab/.venv/bin/python booster/deploy_sim.py --task k1_sysid_chirp --handover --hang --track
+PYTHONPATH=booster mjlab/.venv/bin/python booster/deploy_sim.py --task k1_sysid_chirp --handover --hang --track \
+    --set amplitude_scale=0.3 --set joints=legs --set max_freq=4.0
+```
 
 ## Kick clips
 
