@@ -2,6 +2,9 @@
 
 Read `README.md` for setup and `docs/protomotions.md` before touching `third-party/`.
 
+On a new computer, or before working on the Booster K1: follow `docs/new-machine-setup.md`
+(clone, mjlab environment, checks, connecting to the robot, deploying).
+
 ## Keep the repo root clean
 
 - `results/` and `output/` directories belong **directly under the experiment that produced
