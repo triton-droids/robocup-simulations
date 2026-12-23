@@ -40,9 +40,10 @@ import time
 from typing import Any, Callable, Mapping, Optional
 
 import rclpy
-from rclpy.executors import ExternalShutdownException
+from rclpy.executors import ExternalShutdownException, SingleThreadedExecutor
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
+from rclpy.serialization import deserialize_message
 from rclpy.signals import SignalHandlerOptions
 
 from geometry_msgs.msg import TransformStamped
@@ -411,6 +412,75 @@ class _SdkDispatcher:
         self._thread.join(timeout=max(0.0, float(timeout_s)))
 
 
+class HeadOnlySdk:
+    """SDK wrapper that forwards RotateHead and nothing else.
+
+    With head_only:=true this stands between the node and the real client, so no code path
+    (velocity, kick, get-up, e-stop or shutdown mode changes) can command the legs.
+    """
+
+    def __init__(self, sdk: BoosterSdkInterface, logger: Callable[[str], None]) -> None:
+        self._sdk = sdk
+        self._logger = logger
+        self._reported: set[str] = set()
+
+    def _block(self, api: str) -> str:
+        if api not in self._reported:
+            self._reported.add(api)
+            self._logger(f'head_only: {api} blocked (reported once)')
+        return f'[HEAD_ONLY] {api} blocked'
+
+    def rotate_head(self, pitch_rad: float, yaw_rad: float) -> str:
+        return self._sdk.rotate_head(pitch_rad, yaw_rad)
+
+    def rotate_head_to_point(self, frame_id: str, x: float, y: float, z: float) -> str:
+        return self._sdk.rotate_head_to_point(frame_id, x, y, z)
+
+    def get_mode(self) -> Any:
+        return self._sdk.get_mode()
+
+    def move(self, vx: float, vy: float, vyaw: float) -> str:
+        return self._block('Move')
+
+    def visual_kick(
+        self, kick_type: str, foot: str, direction_rad: float, ball_speed_m_s: float
+    ) -> str:
+        return self._block('VisualKick')
+
+    def stop_visual_kick(self) -> str:
+        return self._block('StopVisualKick')
+
+    def get_up(self) -> str:
+        return self._block('GetUp')
+
+    def change_mode(self, mode_name: str) -> str:
+        return self._block('ChangeMode')
+
+    def close(self) -> None:
+        close = getattr(self._sdk, 'close', None)
+        if callable(close):
+            close()
+
+
+class _RateLimiter:
+    """Pass at most rate_hz events per second (rate_hz <= 0 passes everything)."""
+
+    def __init__(self, rate_hz: float) -> None:
+        self._period_s = 1.0 / rate_hz if rate_hz > 0.0 else 0.0
+        self._next_s = -math.inf
+
+    def ready(self, now_s: Optional[float] = None) -> bool:
+        if self._period_s <= 0.0:
+            return True
+        now_s = time.monotonic() if now_s is None else now_s
+        if now_s < self._next_s:
+            return False
+        # Keep the average rate, but never bank a burst after a gap.
+        due = self._next_s + self._period_s
+        self._next_s = due if due > now_s else now_s + self._period_s
+        return True
+
+
 class BoosterAdapterNode(Node):
     """Platform adapter translating platform_interfaces <-> Booster SDK/topics."""
 
@@ -461,6 +531,13 @@ class BoosterAdapterNode(Node):
         self.declare_parameter('command_timeout_s', 0.30)
         self.declare_parameter('status_rate_hz', 10.0)
         self.declare_parameter('mirror_imu_raw', True)
+        # Native /odom arrives at ~450 Hz and every Python TF listener pays per message.
+        # Applied in passthrough mode, before deserialization. <= 0 keeps the native rate.
+        self.declare_parameter('odom_tf_max_rate_hz', 0.0)
+        # The TF listener serves only MODE_POINT_3D gaze; angle-only stacks can switch it off.
+        self.declare_parameter('gaze_point_tf', True)
+        # Forward only RotateHead to the SDK: the legs are never commanded, not even on e-stop.
+        self.declare_parameter('head_only', False)
 
         # Booster native topics -> unified generic-layer topics
         # Optional prefix override (e.g. '/' rewrites default 'rt/X' -> '/X' across all native topics).
@@ -544,6 +621,10 @@ class BoosterAdapterNode(Node):
         self._topic_prefix = str(self.get_parameter('booster_topic_prefix').value).strip()
         self.sdk_backend_name = self._resolve_backend_name()
         self.sdk: BoosterSdkInterface = sdk or self._create_sdk_client(self.sdk_backend_name)
+        self.head_only = bool(self.get_parameter('head_only').value)
+        if self.head_only:
+            self.sdk = HeadOnlySdk(self.sdk, logger=lambda m: self.get_logger().warn(m))
+        self._odom_tf_limiter = _RateLimiter(float(self.get_parameter('odom_tf_max_rate_hz').value))
         self._dispatcher = _SdkDispatcher(
             self.sdk,
             async_enabled=async_enabled,
@@ -576,12 +657,13 @@ class BoosterAdapterNode(Node):
         # Optional TF2 buffer for 3D GazeTarget -> (pitch, yaw) projection
         self._tf_buffer = None
         self._tf_listener = None
-        try:
-            from tf2_ros import Buffer, TransformListener
-            self._tf_buffer = Buffer()
-            self._tf_listener = TransformListener(self._tf_buffer, self)
-        except ImportError:
-            pass
+        if bool(self.get_parameter('gaze_point_tf').value):
+            try:
+                from tf2_ros import Buffer, TransformListener
+                self._tf_buffer = Buffer()
+                self._tf_listener = TransformListener(self._tf_buffer, self)
+            except ImportError:
+                pass
 
         cmd_qos = QoSProfile(
             depth=2,
@@ -700,7 +782,7 @@ class BoosterAdapterNode(Node):
         self._odom_tf_only_sub = None
         if self._native_odom_passthrough and self._publish_odom_tf:
             self._odom_tf_only_sub = self.create_subscription(
-                Odometry, in_odom, self._on_passthrough_odom_tf, qos_profile_sensor_data
+                Odometry, in_odom, self._on_native_odom_bytes, qos_profile_sensor_data, raw=True
             )
         self._rt_joint_sub = self._create_guarded_relay_sub(
             JointState, in_joints, (out_joints,), self._on_rt_joint_states, qos_profile_sensor_data
@@ -1266,6 +1348,10 @@ class BoosterAdapterNode(Node):
         self._last_rt_imu_rx_ns = self.get_clock().now().nanoseconds
         self._publish_imu(msg)
 
+    def _on_native_odom_bytes(self, data: bytes) -> None:
+        if self._odom_tf_limiter.ready():
+            self._on_passthrough_odom_tf(deserialize_message(data, Odometry))
+
     def _on_low_state_msg(self, msg: Any) -> None:
         """Fallback LowState.imu_state -> sensor_msgs/Imu when rt/imu/data is absent."""
         # When Booster natively publishes on out_imu (e.g. booster_topic_prefix='/'),
@@ -1551,10 +1637,14 @@ def main(args=None) -> None:
     prev_sigint = signal.signal(signal.SIGINT, _on_signal)
     prev_sigterm = signal.signal(signal.SIGTERM, _on_signal)
     node: Optional[BoosterAdapterNode] = None
+    executor: Optional[SingleThreadedExecutor] = None
     try:
         node = BoosterAdapterNode()
+        # rclpy.spin_once() would add and remove the node around every single message.
+        executor = SingleThreadedExecutor()
+        executor.add_node(node)
         while rclpy.ok() and not stop_event.is_set():
-            rclpy.spin_once(node, timeout_sec=0.05)
+            executor.spin_once(timeout_sec=0.05)
     except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
@@ -1562,6 +1652,8 @@ def main(args=None) -> None:
         signal.signal(signal.SIGTERM, prev_sigterm)
         if node is not None:
             node.destroy_node()
+        if executor is not None:
+            executor.shutdown(timeout_sec=1.0)
         if rclpy.ok():
             rclpy.shutdown()
 

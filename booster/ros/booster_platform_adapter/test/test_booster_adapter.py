@@ -859,3 +859,78 @@ def test_root_prefix_passthrough_prevents_imu_dual_publish_and_bridges_tf():
             adapter.destroy_node()
     finally:
         rclpy.shutdown()
+
+
+def test_head_only_reaches_the_sdk_with_rotate_head_only():
+    """head_only: velocity, kick, get-up, mode changes, e-stop and shutdown never reach the SDK."""
+    import rclpy
+    from booster_platform_adapter.adapter_node import BoosterAdapterNode
+    from booster_sdk_client.sdk_stub import BoosterSdkStub
+    from platform_interfaces.msg import GazeTarget, HighLevelAction
+    from std_msgs.msg import Bool
+
+    rclpy.init(args=['--ros-args', '-p', 'dry_run:=false', '-p', 'head_only:=true',
+                     '-p', 'estop_mode:=kPrepare', '-p', 'gaze_point_tf:=false'])
+    try:
+        stub = BoosterSdkStub()
+        adapter = BoosterAdapterNode(sdk=stub)
+        assert adapter._tf_listener is None
+
+        def action(**fields):
+            msg = HighLevelAction()
+            for key, value in fields.items():
+                setattr(msg, key, value)
+            adapter._on_action(msg)
+
+        gaze = GazeTarget()
+        gaze.mode = GazeTarget.MODE_ANGLES
+        gaze.gaze_yaw_rad, gaze.gaze_pitch_rad = 0.4, 0.2
+
+        adapter._on_gaze(gaze)  # fail-closed until the first /safety/estop
+        assert stub.calls == []
+        adapter._on_estop(Bool(data=False))
+        adapter._on_gaze(gaze)
+        assert [c.api for c in stub.calls] == ['RotateHead']
+
+        action(velocity_valid=True, vx=0.3, wz=0.5)
+        action(kick_type=HighLevelAction.KICK_KICK)
+        action(velocity_valid=True, vx=0.3)  # stops the kick
+        for mode in ('WALK', 'STAND', 'PREPARE', 'GETUP', 'DAMPING', 'DISABLE'):
+            action(mode_request=getattr(HighLevelAction, f'MODE_{mode}'))
+        adapter._on_estop(Bool(data=True))
+        adapter._on_gaze(gaze)  # gated by the e-stop
+        adapter.destroy_node()
+        assert [c.api for c in stub.calls] == ['RotateHead']
+    finally:
+        rclpy.shutdown()
+
+
+def test_native_odom_tf_is_rate_limited_before_decoding():
+    import rclpy
+    from booster_platform_adapter.adapter_node import BoosterAdapterNode, _RateLimiter
+    from booster_sdk_client.sdk_stub import BoosterSdkStub
+    from nav_msgs.msg import Odometry
+    from rclpy.serialization import serialize_message
+
+    limiter = _RateLimiter(50.0)
+    assert sum(limiter.ready(i / 450.0) for i in range(900)) == pytest.approx(100, abs=2)
+    assert limiter.ready(100.0) and not limiter.ready(100.001)  # no burst after a gap
+    assert all(_RateLimiter(0.0).ready(0.0) for _ in range(5))
+
+    odom = Odometry()
+    odom.header.frame_id = 'odom'
+    odom.pose.pose.orientation.w = 1.0
+    data = serialize_message(odom)
+    for rate, expected in (('50.0', 1), ('0.0', 5)):
+        rclpy.init(args=['--ros-args', '-p', 'dry_run:=true', '-p', 'booster_topic_prefix:=/',
+                         '-p', f'odom_tf_max_rate_hz:={rate}'])
+        try:
+            adapter = BoosterAdapterNode(sdk=BoosterSdkStub())
+            sent = []
+            adapter._tf_pub.publish = sent.append
+            for _ in range(5):
+                adapter._on_native_odom_bytes(data)
+            assert len(sent) == expected
+            adapter.destroy_node()
+        finally:
+            rclpy.shutdown()
