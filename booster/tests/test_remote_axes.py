@@ -29,7 +29,7 @@ def _stub(name, **attrs):
 def load_service(devices):
     """remote_control_service with stub evdev listing ``devices`` (name -> abs axes)."""
     ecodes = NS(ABS_X=ABS_X, ABS_Y=ABS_Y, ABS_Z=ABS_Z, ABS_RX=ABS_RX, ABS_RY=ABS_RY,
-                ABS_RZ=ABS_RZ, EV_KEY=EV_KEY, EV_ABS=EV_ABS, BTN_X=307, BTN_A=304)
+                ABS_RZ=ABS_RZ, EV_KEY=EV_KEY, EV_ABS=EV_ABS, BTN_X=307, BTN_A=304, BTN_Y=308)
 
     class InputDevice:
         def __init__(self, path):
@@ -105,6 +105,24 @@ class RemoteAxesTest(unittest.TestCase):
         self.assertEqual(svc.config.yaw_axis, ABS_Z)
         svc._handle_axis(ABS_Z, 127)  # centred
         self.assertEqual(svc.vyaw, 0.0)
+
+    def test_kick_request_is_consumed_once(self):
+        """Keyboard 'k' (and the topic's Y) ask for one kick; reading it clears it."""
+        rcs = load_service({})
+        svc = rcs.RemoteControlService.__new__(rcs.RemoteControlService)
+        svc.config = rcs.JoystickConfig()
+        svc._lock = __import__("threading").Lock()
+        svc.vx = svc.vy = svc.vyaw = 0.0
+        svc.joystick = None
+        svc._topic_kick = svc._joystick_kick_held = False
+        svc._init_keyboard_control()
+        self.assertFalse(svc.kick_requested())
+        svc._handle_keyboard_press("k")
+        self.assertTrue(svc.kick_requested())
+        self.assertFalse(svc.kick_requested())
+        svc._topic_kick = True
+        self.assertTrue(svc.kick_requested())
+        self.assertFalse(svc.kick_requested())
 
 
 if __name__ == "__main__":

@@ -69,6 +69,88 @@ class DeploySimTest(unittest.TestCase):
             ctrl.ctrl_step(torch.from_numpy(target))
         self.assertFalse(bh.walking)  # it stood again after the last second
 
+    def test_bhuman_kick_port_matches_reference(self):
+        """k1_bhuman_kick: stand, a kick request, the kick window, standing again: the same
+        targets and gains as BHumanK1 told the same still ball, fed the same states."""
+        import bhuman_k1 as B
+        import deploy_sim
+        import mujoco
+        import torch
+
+        ctrl = deploy_sim.make_controller("k1_bhuman_kick")
+        cfg = ctrl.cfg.policy
+        model, data = B.make_bhuman_sim()
+        bh = B.BHumanK1(kick="inner", arm_swing=False)
+        ball = B.Ball(np.asarray(cfg.ball_xy, float), np.zeros(2), cfg.kick_direction)
+        ctrl.update_state()
+        ctrl.start()
+        window = round(cfg.kick_s / ctrl.cfg.policy_dt)
+        plan = [None] * 30 + [ball] * window + [None] * 120
+        kicked = 0
+        for i, b in enumerate(plan):
+            if i == 30:
+                ctrl.policy.request_kick()
+            data.qpos[:B.NQ], data.qvel[:B.NV] = ctrl.mj_data.qpos, ctrl.mj_data.qvel
+            mujoco.mj_forward(model, data)
+            ctrl.update_state()
+            target = ctrl.policy_step().numpy().copy()
+            ref, kp, kd = bh.step(model, data, (0.0, 0.0, 0.0), b)
+            np.testing.assert_allclose(target, ref, atol=1e-5, err_msg=f"call {i}")
+            np.testing.assert_allclose(ctrl.robot.joint_stiffness.numpy(), kp, atol=1e-4)
+            np.testing.assert_allclose(ctrl.robot.joint_damping.numpy(), kd, atol=1e-4)
+            self.assertEqual(ctrl.policy.kicking, bh.kicking, f"call {i}")
+            kicked += ctrl.policy.kicking
+            ctrl.ctrl_step(torch.from_numpy(target))
+        self.assertEqual(kicked, window)
+        self.assertFalse(bh.walking)  # it stood again
+        self.assertFalse(deploy_sim.fell(ctrl.mj_data))
+
+    def test_bhuman_kick_request_from_another_process(self):
+        """As on the robot: the remote service runs in deploy.py's main process and the
+        policy in the inference process. A kick set on an mp.Event by another process
+        reaches the policy through controller.kick_requested (BoosterRobotController's)."""
+        import multiprocessing as mp
+
+        import deploy_sim
+
+        event = mp.get_context("spawn").Event()
+        ctrl = deploy_sim.make_controller("k1_bhuman_kick")
+
+        def kick_requested():  # BoosterRobotController.kick_requested
+            if event.is_set():
+                event.clear()
+                return True
+            return False
+
+        ctrl.kick_requested = kick_requested
+        ctrl.update_state()
+        ctrl.start()
+        for i in range(120):
+            if i == 30:
+                setter = mp.get_context("spawn").Process(target=event.set)
+                setter.start()
+                setter.join()
+            ctrl.update_state()
+            ctrl.ctrl_step(ctrl.policy_step())
+        self.assertEqual(ctrl.policy.kicks, 1)
+        self.assertFalse(event.is_set())  # consumed
+
+    def test_bhuman_kick_ignored_while_walking(self):
+        import deploy_sim
+
+        ctrl = deploy_sim.make_controller("k1_bhuman_kick")
+        ctrl.update_state()
+        ctrl.start()
+        c = ctrl.vel_command
+        c.lin_vel_x = 0.4
+        for i in range(60):
+            if i == 30:
+                ctrl.policy.request_kick()
+            ctrl.update_state()
+            ctrl.ctrl_step(ctrl.policy_step())
+            self.assertFalse(ctrl.policy.kicking)
+        self.assertEqual(ctrl.policy.kicks, 0)
+
     def test_bhuman_walk_after_booster_handover(self):
         """As on the robot: Booster's k1_walk stands, then B-Human's walk takes over."""
         import deploy_sim

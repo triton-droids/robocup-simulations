@@ -29,7 +29,7 @@ def _stubs() -> dict:
         m.__dict__.update(attrs)
         return m
 
-    codes = NS(ABS_X=0, ABS_Y=1, ABS_Z=2, ABS_RX=3, EV_KEY=1, EV_ABS=3, BTN_X=307, BTN_A=304)
+    codes = NS(ABS_X=0, ABS_Y=1, ABS_Z=2, ABS_RX=3, EV_KEY=1, EV_ABS=3, BTN_X=307, BTN_A=304, BTN_Y=308)
     mods = [
         mod("evdev", ecodes=codes, InputDevice=object, list_devices=lambda: []),
         mod("rclpy", ok=lambda: True, init=lambda: None, spin_until_future_complete=mock.Mock()),
@@ -65,12 +65,14 @@ class DeploySafetyTest(unittest.TestCase):
         p.logger = mock.Mock()
         p.exit_event, p.safety_abort_event = mp.Event(), mp.Event()
         p.velocity_commands_enabled_event, p.task_start_event = mp.Event(), mp.Event()
+        p.kick_request_event = mp.Event()
         p._low_state_time = mp.Value("d", time.monotonic() - age, lock=False)
         p.metrics = {"policy_step": mock.Mock()}
         p.is_running = True
         p.cfg = NS(robot=NS(prepare_mode="standing"), vel_command=None,
                    booster=self.cfg.BoosterRobotControllerCfg(exit_mode=exit_mode))
         p.remoteControlService = mock.Mock()
+        p.remoteControlService.kick_requested.return_value = False
         p._change_robot_mode = mock.Mock(return_value=True)
         p.start_custom_mode_conditionally = lambda: True
         p.start_rl_gait_conditionally = lambda wait_for_trigger=True: True
@@ -146,6 +148,23 @@ class DeploySafetyTest(unittest.TestCase):
                     self.controller(portal).safety_stop()
                 portal.run()
                 portal._change_robot_mode.assert_called_once_with(mode)
+
+    def test_kick_reaches_the_inference_process_only_after_a(self):
+        """k1_bhuman_kick: the main process forwards a 'k' / Y press on kick_request_event
+        once the task policy runs (after A); the inference process's controller reads it once."""
+        for started in (False, True):
+            with self.subTest(task_started=started):
+                portal = self.portal()
+                portal.cfg.robot.prepare_mode = "walking"
+                portal.remoteControlService.start_rl_gait.return_value = False
+                portal.remoteControlService.kick_requested.return_value = True
+                if started:
+                    portal.task_start_event.set()
+                portal.inference_process = NS(is_alive=lambda: False)  # one loop pass
+                portal.run()
+                c = self.controller(portal)
+                self.assertEqual(c.kick_requested(), started)
+                self.assertFalse(c.kick_requested())  # consumed
 
     def test_rpc_without_an_answer_returns(self):
         portal = self.portal()

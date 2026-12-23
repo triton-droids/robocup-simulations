@@ -383,6 +383,20 @@ PYTHONPATH=booster mjlab/.venv/bin/python booster/deploy_sim.py --task k1_bhuman
 (1.0 m/s forward, 0.5 back and sideways, 120 deg/s), arms held still. On the
 robot: `python scripts/deploy.py --task k1_bhuman_walk` from `booster_deploy`.
 
+`k1_bhuman_kick` is the same walk plus B-Human's kick (`K1_kick_inner.onnx`)
+at a ball placed by hand, with no perception. While the robot stands still,
+keyboard `k` in deploy.py's terminal (or Y on the remote) runs the kick network
+for 1 s. The network is told the ball lies still 0.25 m ahead and 0.05 m right
+(in front of the right foot) and is to go straight ahead. Then the robot steps
+in place for 1 s and stands again; place the ball again for the next kick. A
+request while walking is ignored. The ball position, direction and window
+are `BHumanKickPolicyCfg` fields (`ball_xy`, `kick_direction`, `kick_s`).
+
+```bash
+python scripts/deploy.py --task k1_bhuman_kick --exit-mode walking --max-speed 0.3 --max-yaw 0.5
+# X, then A, let it stand still, then k
+```
+
 `k1_sysid_chirp` (`booster_deploy/tasks/sysid/`) is for system identification
 and **only for a robot hanging on a gantry**, feet off the ground, someone at
 the emergency stop. No network: it holds `k1_bhuman_walk`'s stand pose and
