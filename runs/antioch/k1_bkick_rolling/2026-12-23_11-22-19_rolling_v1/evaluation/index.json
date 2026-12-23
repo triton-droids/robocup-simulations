@@ -1,0 +1,86 @@
+[
+  {
+    "policy": "plus_v1",
+    "condition": "rolling",
+    "seed": 0,
+    "exit_code": 0,
+    "file": "rolling_plus_v1_seed0.json"
+  },
+  {
+    "policy": "plus_v1",
+    "condition": "rolling",
+    "seed": 1,
+    "exit_code": 0,
+    "file": "rolling_plus_v1_seed1.json"
+  },
+  {
+    "policy": "rolling_999",
+    "condition": "rolling",
+    "seed": 0,
+    "exit_code": 0,
+    "file": "rolling_rolling_999_seed0.json"
+  },
+  {
+    "policy": "rolling_999",
+    "condition": "rolling",
+    "seed": 1,
+    "exit_code": 0,
+    "file": "rolling_rolling_999_seed1.json"
+  },
+  {
+    "policy": "rolling_1999",
+    "condition": "rolling",
+    "seed": 0,
+    "exit_code": 0,
+    "file": "rolling_rolling_1999_seed0.json"
+  },
+  {
+    "policy": "rolling_1999",
+    "condition": "rolling",
+    "seed": 1,
+    "exit_code": 0,
+    "file": "rolling_rolling_1999_seed1.json"
+  },
+  {
+    "policy": "rolling_2999",
+    "condition": "rolling",
+    "seed": 0,
+    "exit_code": 0,
+    "file": "rolling_rolling_2999_seed0.json"
+  },
+  {
+    "policy": "rolling_2999",
+    "condition": "rolling",
+    "seed": 1,
+    "exit_code": 0,
+    "file": "rolling_rolling_2999_seed1.json"
+  },
+  {
+    "policy": "plus_v1",
+    "condition": "plus",
+    "seed": 0,
+    "exit_code": 0,
+    "file": "plus_plus_v1_seed0.json"
+  },
+  {
+    "policy": "plus_v1",
+    "condition": "plus",
+    "seed": 1,
+    "exit_code": 0,
+    "file": "plus_plus_v1_seed1.json"
+  },
+  {
+    "policy": "rolling_2999",
+    "condition": "plus",
+    "seed": 0,
+    "exit_code": 0,
+    "file": "plus_rolling_2999_seed0.json"
+  },
+  {
+    "policy": "rolling_2999",
+    "condition": "plus",
+    "seed": 1,
+    "exit_code": 0,
+    "file": "plus_rolling_2999_seed1.json"
+  }
+]
