@@ -24,6 +24,11 @@ With ``plus`` (task Booster-K1-BKick-Plus), their training made ours:
     instead of 20-60 ms late at 50 Hz;
   - rolling balls in any direction and pushes to both sides (their code has
     one direction each, bkick.BKickCommandCfg.fix_ball_motion).
+With ``rolling`` (task Booster-K1-BKick-Rolling), plus and:
+  - ROLLING_BALL_PROBABILITY of the balls roll in toward the robot slowly
+    enough to be kicked while they move (passes, a ball in play); their
+    moving balls are mostly at rest by the time they are kicked. A ball that
+    rolls ESCAPE_DISTANCE away unkicked is replaced.
 Not in yet: turf, the motors' torque-speed curve.
 """
 
@@ -102,6 +107,8 @@ ENCODER_BIAS = (-0.02, 0.02)  # rad; theirs N(0, 0.02) pitch, 0.01 roll, 0.005 y
 DELAY_STEPS = (0, 9)  # physics steps of 2 ms
 BALL_MASS_SCALE = (0.97, 1.03)  # +-10 g
 BALL_ROLLING_FRICTION_SCALE = (0.7, 1.3)
+ROLLING_BALL_PROBABILITY = 0.35
+ESCAPE_DISTANCE = 3.0  # m
 PERCEPTION_DELAY_MS = (0.0, 100.0)
 PERCEPTION_RATE_HZ = (20.0, 30.0)
 PUSH_INTERVAL_S = (3.0, 3.0)
@@ -184,13 +191,14 @@ def add_bkick_dr(cfg: ManagerBasedRlEnvCfg, measured_friction: bool = False) -> 
 
 
 def make_bkick_env_cfg(play: bool = False, final: bool = True, dr: bool = True, noise: bool = True,
-                       record: bool = False, plus: bool = False) -> ManagerBasedRlEnvCfg:
+                       record: bool = False, plus: bool = False, rolling: bool = False) -> ManagerBasedRlEnvCfg:
     """final: the last stage of their staged training (tight direction reward,
     frequent ball resets and re-requests, inside-foot kicks), for training on
     from their trained kick; False: the first stage (K1_Ball.yaml as
     published), for training from their walk. play: one env, no randomization,
-    no noise. plus: our friction, perception and ball motion (module
-    docstring)."""
+    no noise. plus: our friction, perception and ball motion; rolling: plus,
+    and balls that roll in (module docstring)."""
+    plus = plus or rolling
     if play:
         dr = noise = False
     cfg = make_velocity_env_cfg()
@@ -210,7 +218,8 @@ def make_bkick_env_cfg(play: bool = False, final: bool = True, dr: bool = True, 
     cfg.commands = {"kick": BKickCommandCfg(
         ball_radius=BALL_RADIUS, stage=FINAL_STAGE if final else BKickStage(), noise=noise, record=record,
         perception_delay_ms=PERCEPTION_DELAY_MS if plus else None, perception_rate_hz=PERCEPTION_RATE_HZ,
-        fix_ball_motion=plus)}
+        fix_ball_motion=plus, rolling_ball_probability=ROLLING_BALL_PROBABILITY if rolling else 0.0,
+        escape_distance=ESCAPE_DISTANCE if rolling else None)}
     cfg.observations = {
         "actor": ObservationGroupCfg(terms={"bhuman": ObservationTermCfg(func=bkick_actor_obs)},
                                      concatenate_terms=True, enable_corruption=False),

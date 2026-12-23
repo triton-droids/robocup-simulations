@@ -101,16 +101,23 @@ class BKickTest(unittest.TestCase):
         env.close()
 
     def test_plus_perception_and_friction(self):
-        """Plus: the observed ball is 0-160 ms old (20-30 Hz, 0-100 ms late),
+        """Plus and rolling: the observed ball is 0-160 ms old (20-30 Hz, 0-100 ms late),
         its age changes within an episode, rolling balls go both ways along
         x, and joint friction is in the measured ranges."""
-        env = make_env(64, plus=True)
+        env = make_env(64, rolling=True)
         actor = load_actor(KICK_CHECKPOINT)
         term = env.command_manager.get_term("kick")
         obs, _ = env.reset()
         self.assertTrue((term.perception[:, 0] <= 0.1).all() and (term.perception[:, 1] >= 1 / 30 - 1e-6).all())
         vx = term.last_ball_vel[:, 0]
         self.assertTrue((vx > 0.05).any() and (vx < -0.05).any())
+        # Rolling balls: 1-2 m away at 0.8-1.8 m/s, coming closer.
+        ball, vel = (x[:, :2] for x in term._free(term.ball))
+        to_robot = term._free(term.robot)[0][:, :2] - ball
+        distance, speed = to_robot.norm(dim=1), vel.norm(dim=1)
+        rolling = (speed > 0.79) & (speed < 1.81) & (distance > 0.99) & (distance < 2.01) \
+            & ((vel * to_robot).sum(dim=1) > 0.9 * speed * distance)
+        self.assertGreater(int(rolling.sum()), 8)
         adr = term.robot.data.indexing.joint_v_adr
         roll = adr[[B.JOINTS.index(f"{s}_ankle_roll_joint") for s in ("left", "right")]]
         self.assertLessEqual(float(env.sim.model.dof_frictionloss[:, roll].max()), 0.5 + 1e-6)

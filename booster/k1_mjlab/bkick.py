@@ -96,6 +96,10 @@ KICK_POSE_Y = 0.06
 KICK_POSE_X = -0.35
 BALL_AVOIDANCE = 0.55
 CLIP_SPEED_NEAR_BALL = 0.5
+ROLLING_DISTANCE = (1.0, 2.0)  # m
+ROLLING_SPEED = (0.8, 1.8)  # m/s at the start; rolling friction takes about 0.3 m/s per second
+ROLLING_MISS = 0.4  # m: how far beside the robot the ball is aimed, at most
+ROLLING_KICK_SPEED = 0.3  # m/s before the kick: above it, the kick counts as one of a rolling ball
 BALL_BUFFER = 9  # ball positions kept: up to 160 ms old
 BALL_STILL_SPEED = 1e-2  # m/s; theirs 1e-4 (a MuJoCo ball at rest creeps more)
 
@@ -284,6 +288,14 @@ class BKickCommandCfg(CommandTermCfg):
     """Their code rolls every moving ball toward +x +y of the world and pushes
     balls only to the robot's right. True: rolling balls go in any direction
     and pushes go to either side."""
+    rolling_ball_probability: float = 0.0
+    """Share of new balls that roll in toward the robot (ROLLING_*): from
+    1-2 m away at 0.8-1.8 m/s, aimed up to 0.4 m beside it, so that the ball
+    is still moving when the robot meets it. Their moving balls are mostly
+    fast, slowed down by rule and at rest before the kick."""
+    escape_distance: float | None = None
+    """A ball not yet kicked and farther than this from the robot (m) is
+    replaced, without counting as a kick. None: never (theirs)."""
     record: bool = False
     """Keep one dict per finished kick in ``kicks`` (for checks)."""
     resampling_time_range: tuple[float, float] = (1e9, 1e9)  # per episode only
@@ -338,6 +350,7 @@ class BKickCommand(CommandTerm):
         self.reset_ball = z(dtype=torch.bool)
         self.ball_fresh, self.env_fresh = z(dtype=torch.bool), z(dtype=torch.bool)
         self.kick_foot_right = z(dtype=torch.bool)
+        self.escaped = 0  # balls replaced because they rolled away
         # observation of the ball
         self.ball_buffer = z(BALL_BUFFER, 3)  # world positions, newest last
         self.ball_age = z(dtype=torch.long)  # policy steps the observed ball is old
@@ -356,7 +369,8 @@ class BKickCommand(CommandTerm):
         self.rew = {name: z() for name in REWARDS}
         self.done = {name: z(dtype=torch.bool) for name in DONES}
         self.actor_obs, self.privileged_obs = z(ACTOR_DIM), z(PRIVILEGED_DIM)
-        for name in ("kicks", "kick_direction_error", "kick_speed_error", "kick_speed", "left_kicks"):
+        for name in ("kicks", "kick_direction_error", "kick_speed_error", "kick_speed", "left_kicks",
+                     "rolling_kicks", "rolling_kick_direction_error", "balls_escaped"):
             self.metrics[name] = z()
 
         model = env.sim.mj_model
@@ -488,6 +502,14 @@ class BKickCommand(CommandTerm):
         close = torch.rand(n, device=dev) < cfg.force_ball_close
         vel[close] = 0.0
         distance = torch.where(close, torch.where(moving, BALL_DISTANCE_MOVING[0], BALL_DISTANCE[0]), distance)
+        # Balls that roll in: toward a point near the robot, slow enough to meet.
+        rolling = torch.rand(n, device=dev) < cfg.rolling_ball_probability
+        if rolling.any():
+            distance = torch.where(rolling, torch.empty(n, device=dev).uniform_(*ROLLING_DISTANCE), distance)
+            miss = torch.empty(n, device=dev).uniform_(-ROLLING_MISS, ROLLING_MISS)
+            aim = -distance.unsqueeze(1) * unit + miss.unsqueeze(1) * torch.stack([-unit[:, 1], unit[:, 0]], dim=1)
+            roll = torch.empty(n, 1, device=dev).uniform_(*ROLLING_SPEED) * aim / torch.linalg.norm(aim, dim=1, keepdim=True)
+            vel = torch.where(rolling.unsqueeze(1), roll, vel)
 
         state = torch.zeros(n, 13, device=dev)
         state[:, :2] = root[:, :2] + distance.unsqueeze(1) * unit
@@ -689,6 +711,12 @@ class BKickCommand(CommandTerm):
                           | (self.kicked_counter > 1)))
         reset_ball |= (more_kicks & (min_dis > 0.3) & (min_dis < 0.5)
                        & (torch.rand(n, device=dev) < st.random_ball_distance_reset))
+        if cfg.escape_distance is not None:
+            away = torch.linalg.norm(k["ball_pos"][:, :2] - k["root_pos"][:, :2], dim=1) > cfg.escape_distance
+            escaped = away & ~kicked & ~reset_ball
+            self.metrics["balls_escaped"] += escaped.float()
+            self.escaped += int(escaped.sum())
+            reset_ball |= escaped
         self.ball_reset_counter += (reset_ball & kicked).long()
         self.done["kicks_done"] = (self.ball_reset_counter > KICKS_PER_EPISODE) & reset_ball
         self.done["ball_time_out"] = self.ball_steps > BALL_EPISODE_STEPS
@@ -709,11 +737,15 @@ class BKickCommand(CommandTerm):
         self.metrics["kick_speed_error"][env_ids] += (speed - target_speed).abs()
         self.metrics["kick_speed"][env_ids] += speed
         self.metrics["left_kicks"][env_ids] += (~self.kick_foot_right[env_ids]).float()
+        rolling = (self.vel_before_kick[env_ids] > ROLLING_KICK_SPEED).float()
+        self.metrics["rolling_kicks"][env_ids] += rolling
+        self.metrics["rolling_kick_direction_error"][env_ids] += rolling * torch.rad2deg(error)
         if self.cfg.record:
             for i, e in enumerate(env_ids.tolist()):
                 self.kicks.append({
                     "env": e, "direction_error_deg": float(torch.rad2deg(error[i])), "speed": float(speed[i]),
                     "target_speed": float(target_speed[i]), "strong": bool(self.strong[e]),
+                    "ball_speed_before": float(self.vel_before_kick[e]),
                     "right_foot": bool(self.kick_foot_right[e]), "steps": int(self.ball_steps[e]),
                     "full_window": bool(self.kicked_counter[e] >= TIME_AFTER_KICK),
                 })

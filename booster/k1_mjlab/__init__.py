@@ -18,6 +18,8 @@
   Booster-K1-BKick-Plus        the same on our robot: measured joint friction,
                                our perception (20-30 Hz, 0-100 ms late),
                                rolling balls from any side
+  Booster-K1-BKick-Rolling     Plus, and a third of the balls roll in toward
+                               the robot (kicks of a moving ball)
   Booster-K1-BKick-From-Walk   the same, first stage of their training, from
                                their walk
 
@@ -203,4 +205,12 @@ register_mjlab_task(
     env_cfg=make_bkick_env_cfg(plus=True),
     play_env_cfg=make_bkick_env_cfg(play=True, plus=True),
     rl_cfg=make_bkick_rl_cfg("kick", experiment="k1_bkick_plus"),
+)
+
+# Plus, with balls that roll in and are kicked while moving.
+register_mjlab_task(
+    task_id="Booster-K1-BKick-Rolling",
+    env_cfg=make_bkick_env_cfg(rolling=True),
+    play_env_cfg=make_bkick_env_cfg(play=True, rolling=True),
+    rl_cfg=make_bkick_rl_cfg("kick", experiment="k1_bkick_rolling"),
 )
