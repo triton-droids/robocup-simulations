@@ -36,7 +36,7 @@ def _stubs() -> dict:
         mod("rclpy", ok=lambda: True, init=lambda: None, spin_until_future_complete=mock.Mock()),
         mod("rclpy.executors", SingleThreadedExecutor=mock.Mock, ExternalShutdownException=Exception),
         mod("rclpy.qos", QoSProfile=mock.Mock, ReliabilityPolicy=NS(BEST_EFFORT=0, RELIABLE=1),
-            HistoryPolicy=NS(KEEP_LAST=0)),
+            HistoryPolicy=NS(KEEP_LAST=0), DurabilityPolicy=NS(TRANSIENT_LOCAL=1)),
         mod("booster_interface"),
         mod("booster_interface.msg", BoosterApiReqMsg=mock.Mock, LowState=object, LowCmd=object,
             MotorCmd=object, RemoteControllerState=object),
@@ -68,6 +68,9 @@ class DeploySafetyTest(unittest.TestCase):
         p.velocity_commands_enabled_event, p.task_start_event = mp.Event(), mp.Event()
         p.kick_request_event = mp.Event()
         p._low_state_time = mp.Value("d", time.monotonic() - age, lock=False)
+        p._estop = mp.Value("i", -1, lock=False)
+        p._safety_time = mp.Value("d", 0.0, lock=False)
+        p._stack_kick_time = mp.Value("d", 0.0, lock=False)
         p.metrics = {"policy_step": mock.Mock()}
         p.is_running = True
         p.cfg = NS(robot=NS(prepare_mode="standing"), vel_command=None,
@@ -188,12 +191,45 @@ class DeploySafetyTest(unittest.TestCase):
         portal._gaze_handler(NS(mode=1, gaze_yaw_rad=float("nan"), **gaze))
         portal._gaze_handler(NS(mode=2, gaze_yaw_rad=9.0, **gaze))
         self.assertEqual(c.gaze_target()[:2], (0.4, 0.2))
-        portal._action_handler(NS(velocity_valid=True, vx=0.1, vy=0.0, wz=-0.2))
+        no_kick = dict(kick_type=0, KICK_NONE=0)
+        portal._action_handler(NS(velocity_valid=True, vx=0.1, vy=0.0, wz=-0.2, **no_kick))
         self.assertEqual(c.action_velocity()[:3], (0.1, 0.0, -0.2))
         self.assertLess(c.action_velocity()[3], 0.5)
         for bad in (dict(velocity_valid=False, vx=0.1), dict(velocity_valid=True, vx=float("inf"))):
-            portal._action_handler(NS(vy=0.0, wz=0.0, **bad))
+            portal._action_handler(NS(vy=0.0, wz=0.0, **bad, **no_kick))
             self.assertEqual(c.action_velocity()[:3], (0.0, 0.0, 0.0))
+        self.assertFalse(c.stack_kick())
+        portal._action_handler(NS(velocity_valid=True, vx=0.0, vy=0.0, wz=0.0, kick_type=1, KICK_NONE=0))
+        self.assertTrue(c.stack_kick())
+        self.assertFalse(c.stack_kick())  # one request, one kick
+        portal._stack_kick_time.value = time.monotonic() - 0.6
+        self.assertFalse(c.stack_kick())
+
+    def test_stack_stop_needs_a_clear_signal_from_a_live_safety_node(self):
+        portal = self.portal()
+        c = self.controller(portal)
+        self.assertEqual(c.stack_stop(), ("", False))  # tasks without the stack: nothing to obey
+        portal.cfg.booster.estop_topic = "/safety/estop"
+        portal.cfg.booster.safety_status_topic = "/safety/status"
+
+        def report(level, name="humanoid_safety/supervisor"):
+            return NS(status=[NS(name=name, level=level)])
+
+        self.assertTrue(c.stack_stop()[0])  # nothing received yet
+        portal._estop_handler(NS(data=False))
+        self.assertIn("silent", c.stack_stop()[0])
+        # The diagnostics process goes on sending an error after the safety node died.
+        for bad in (report(b"\x00", "something/else"), report(b"\x02"), report(b"\x01"), report(2)):
+            portal._safety_status_handler(bad)
+            self.assertIn("silent", c.stack_stop()[0])
+        portal._safety_status_handler(report(b"\x00"))
+        self.assertEqual(c.stack_stop(), ("", False))
+        portal._estop_handler(NS(data=True))
+        self.assertEqual(c.stack_stop(), ("emergency stop", True))
+        portal._estop_handler(NS(data=False))
+        portal._safety_time.value -= portal.cfg.booster.safety_status_timeout_s + 0.1
+        why, estop = c.stack_stop()
+        self.assertTrue("silent" in why and not estop)
 
     def test_chase_starts_on_request_and_always_yields(self):
         chase = importlib.import_module("tasks.bhuman.bhuman_chase")
@@ -231,6 +267,20 @@ class DeploySafetyTest(unittest.TestCase):
         self.assertGreater(run()[0], 0.09)
         presses.append(1)
         self.assertEqual(p._command(), zero)
+
+        stop = [("", False)]
+        p.controller.stack_stop = lambda: stop[0]
+        for why in (("emergency stop", True), ("the safety node is silent", False)):
+            presses.append(1)
+            self.assertGreater(run()[0], 0.09)
+            stop[0] = why
+            self.assertEqual(p._command(), zero)
+            presses.append(1)  # refused, and not remembered
+            self.assertEqual(run(), zero)
+            stick.lin_vel_x = -0.1
+            self.assertEqual(p._command(), zero if why[1] else (-0.1, 0.0, 0.0))
+            stick.lin_vel_x, stop[0] = 0.0, ("", False)
+            self.assertEqual(run(), zero, "nothing resumes by itself")
 
     def test_tracked_ball_from_the_chase_status(self):
         import json
@@ -301,6 +351,56 @@ class DeploySafetyTest(unittest.TestCase):
             stick.lin_vel_x, seen[0] = 0.0, (0.6, 0.0, 0.05, 0.1)
             self.assertIsNone(p._ball(), why)  # one Y, one kick
             self.assertEqual(p.kicks, 1)
+
+        # The stack's stop ends a kick at once, and none starts under it.
+        stop = [("", False)]
+        p.controller.stack_stop = lambda: stop[0]
+        fresh()
+        self.assertIsNotNone(p._ball())
+        stop[0] = ("emergency stop", True)
+        self.assertIsNone(p._ball())
+        self.assertFalse(p.chasing)
+        p.chasing = True
+        self.assertIsNone(p._ball())
+        self.assertEqual(p.kicks, 1)
+
+        # k1_bhuman_soccer_bt: the behavior tree says when, the ball must still be there.
+        p.cfg.kick_from_stack, stop[0], asked = True, ("", False), []
+        p.controller.stack_kick = lambda: bool(asked and asked.pop())
+        fresh()
+        self.assertIsNone(p._ball())  # near enough, but not asked for
+        for far in (None, (0.9, 0.0, 0.05, 0.1), (0.4, 0.4, 0.05, 0.1)):
+            seen[0] = far
+            asked.append(1)
+            self.assertIsNone(p._ball(), far)
+            seen[0] = (0.6, 0.0, 0.55, 1.6)
+            self.assertIsNone(p._ball(), "a refused request is not kept")
+        for why, end in ends.items():
+            fresh()
+            asked.append(1)
+            self.assertIsNotNone(p._ball(), why)
+            asked.append(1)  # a second request during the kick starts nothing after it
+            end()
+            self.assertIsNone(p._ball(), why)
+            self.assertEqual(p.chasing, why not in ("stick", "y"), why)
+            stick.lin_vel_x, seen[0] = 0.0, (0.6, 0.0, 0.05, 0.1)
+            self.assertIsNone(p._ball(), why)
+            self.assertEqual(p.kicks, 1)
+        fresh()
+        asked.append(1)
+        self.assertIsNotNone(p._ball())
+        stop[0] = ("emergency stop", True)
+        self.assertIsNone(p._ball())
+        self.assertFalse(p.chasing)
+
+    def test_soccer_tasks_obey_the_emergency_stop(self):
+        importlib.import_module("tasks.bhuman.robots.k1")
+        get = importlib.import_module("booster_deploy.utils.registry").get_task
+        for name in ("k1_bhuman_chase", "k1_bhuman_soccer", "k1_bhuman_soccer_bt"):
+            b = get(name).booster
+            self.assertEqual((b.estop_topic, b.safety_status_topic), ("/safety/estop", "/safety/status"), name)
+        self.assertFalse(get("k1_bhuman_soccer").policy.kick_from_stack)
+        self.assertTrue(get("k1_bhuman_soccer_bt").policy.kick_from_stack)
 
     # --- the remote ------------------------------------------------------------
 
