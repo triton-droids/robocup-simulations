@@ -75,13 +75,17 @@ def get_spec(foot_priority: bool = False) -> mujoco.MjSpec:
     return spec
 
 
-def _actuator_groups(ankle_linkage: bool = True, delay_steps: tuple[int, int] = (0, 0)) -> tuple:
+def _actuator_groups(ankle_linkage: bool = True, delay_steps: tuple[int, int] = (0, 0),
+                     gains: tuple | None = None) -> tuple:
     """One IdealPd group per distinct (kp, kd, limit), naming its joints exactly, and
     the ankles' linkage actuator.
 
     delay_steps: (min, max) physics steps (2 ms each) every motor command waits,
     drawn per env (mjlab's actuator delay): the latency between the policy and the
     motors. (0, 0) is none.
+
+    gains: (kp, kd, torque limit), each per joint in JOINTS order; default
+    Booster's walk (k1_contract).
 
     mjlab gives each actuator group a single gain set, so joints that share
     gains are grouped. Names are matched as full regexes; K1 joint names contain
@@ -90,7 +94,7 @@ def _actuator_groups(ankle_linkage: bool = True, delay_steps: tuple[int, int] = 
     """
     groups: dict[tuple[float, float, float], list[str]] = {}
     ankles = {}
-    for name, kp, kd, limit in zip(JOINTS, KP, KD, EFFORT_LIMIT):
+    for name, kp, kd, limit in zip(JOINTS, *(gains or (KP, KD, EFFORT_LIMIT))):
         if ankle_linkage and name in ANKLE_JOINTS:
             ankles[name] = (float(kp), float(kd), float(limit))
             continue
@@ -123,12 +127,14 @@ INIT_STATE = EntityCfg.InitialStateCfg(
 
 
 def k1_robot_cfg(ankle_linkage: bool = True, delay_steps: tuple[int, int] = (0, 0),
-                 foot_priority: bool = False) -> EntityCfg:
-    """delay_steps: _actuator_groups'. foot_priority: get_spec's."""
-    actuators = (ACTUATORS if ankle_linkage and delay_steps == (0, 0)
-                 else _actuator_groups(ankle_linkage, delay_steps))
+                 foot_priority: bool = False, gains: tuple | None = None,
+                 init_state: EntityCfg.InitialStateCfg | None = None) -> EntityCfg:
+    """delay_steps, gains: _actuator_groups'. foot_priority: get_spec's.
+    init_state: default Booster's walk pose (INIT_STATE)."""
+    actuators = (ACTUATORS if ankle_linkage and delay_steps == (0, 0) and gains is None
+                 else _actuator_groups(ankle_linkage, delay_steps, gains))
     return EntityCfg(
         spec_fn=functools.partial(get_spec, foot_priority) if foot_priority else get_spec,
-        init_state=INIT_STATE,
+        init_state=init_state or INIT_STATE,
         articulation=EntityArticulationInfoCfg(actuators=actuators),
     )

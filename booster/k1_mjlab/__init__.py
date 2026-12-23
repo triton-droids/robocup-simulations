@@ -12,6 +12,11 @@
                                half the kicks blind, aim +-30 deg, from
                                policies/k1_kick_aim.pt; run
                                with K1_BALL_SIZE=3 (the league's ball)
+  Booster-K1-BKick             B-Human's kick training environment (bkick.py):
+                               walk to the ball and kick it where and as fast
+                               as asked; trains on from their trained kick
+  Booster-K1-BKick-From-Walk   the same, first stage of their training, from
+                               their walk
 
 Files
   robot.py         the K1 entity: Booster's XML, PD gains and default pose
@@ -30,6 +35,10 @@ Files
   gated.py         MLP whose first layer gates the kick inputs (hard zero)
   gating.py        wraps a reward/termination term to count in one mode only
   rl_cfg.py        network sizes and PPO settings
+  bkick.py         B-Human's kick environment: ball and kick state, their
+                   observations, actions and rewards
+  bkick_cfg.py     its robot, scene, randomization and PPO settings
+  bkick_train.py   PPO starting from B-Human's checkpoints, their entropy band
   scripts/         train.py (mjlab's, with these tasks), checks of trained
                    runs (check_walk, check_critic, check_kick, kick_table),
                    reward_audit.py (walk reward calibration), teleop.py
@@ -41,6 +50,7 @@ import math
 
 from mjlab.tasks.registry import register_mjlab_task
 
+from k1_mjlab.bkick_cfg import make_bkick_env_cfg, make_bkick_rl_cfg
 from k1_mjlab.env_cfg import make_k1_kick_env_cfg, make_k1_walk_env_cfg
 from k1_mjlab.kick import policy_clip
 from k1_mjlab.kick_curriculum import SPEED_LEVELS
@@ -164,4 +174,22 @@ register_mjlab_task(
     play_env_cfg=make_k1_kick_env_cfg(play=True, kick_probability=1.0, shooting_ramp_steps=0,
                                       clip_file=_match_clip, aim_range=MATCH_AIM_RANGE),
     rl_cfg=make_k1_kick_match_rl_cfg(),
+)
+
+
+# B-Human's kick training environment (bkick.py, docs/bhuman-kick-spec.md).
+# BKick: the last stage of their staged training, from their trained kick, to
+# train it on with our robot model. From-Walk: their first stage, from their
+# walk; the stages in between are not automated.
+register_mjlab_task(
+    task_id="Booster-K1-BKick",
+    env_cfg=make_bkick_env_cfg(),
+    play_env_cfg=make_bkick_env_cfg(play=True),
+    rl_cfg=make_bkick_rl_cfg("kick"),
+)
+register_mjlab_task(
+    task_id="Booster-K1-BKick-From-Walk",
+    env_cfg=make_bkick_env_cfg(final=False),
+    play_env_cfg=make_bkick_env_cfg(play=True, final=False),
+    rl_cfg=make_bkick_rl_cfg("walk"),
 )

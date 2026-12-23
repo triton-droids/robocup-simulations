@@ -18,3 +18,17 @@ License: B-Human's (License.md in this folder): redistribution allowed with
 the copyright notice and the acknowledgment "This product includes software
 developed by B-Human (http://www.b-human.de)". Anything of theirs we show in
 a qualification video must also be declared in our TDP.
+
+B-Human's K1 training checkpoints, copied from
+https://github.com/bhuman/IsaacGymRL commit c3fed81, pre-trained/WalkAndKick/
+on 2026-12-22. Not modified. License: Apache-2.0 (their training code is a
+fork of Booster's booster_gym).
+
+  K1_kick_inner.pth           the trained kick (the network of K1_kick_inner.onnx, with
+                              its critic): actor 59-256-128-128-13, critic 75-256-256-128-1
+  K1_walk_start_for_kick.pth  the walk their kick training starts from, same sizes
+
+booster/k1_mjlab/bkick.py ports the environment they were trained in
+(envs/t1_ball.py, envs/K1_Ball.yaml); docs/bhuman-kick-spec.md describes it.
+Training on from these checkpoints is B-Human's work continued: declare it
+in the TDP.

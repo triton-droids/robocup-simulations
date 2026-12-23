@@ -1,0 +1,124 @@
+"""The B-Human kick environment (k1_mjlab/bkick.py).
+
+    PYTHONPATH=booster mjlab/.venv/bin/python -m unittest booster/tests/test_bkick.py
+"""
+
+import math
+import unittest
+
+import bhuman_k1 as B
+import numpy as np
+import torch
+from k1_mjlab.bkick import ACTOR_DIM, PRIVILEGED_DIM, uniform_log
+from k1_mjlab.bkick_cfg import make_bkick_env_cfg
+from k1_mjlab.bkick_train import KICK_CHECKPOINT, WALK_CHECKPOINT
+from k1_mjlab.scripts.check_bkick import load_actor
+
+
+def make_env(num_envs=4, **kwargs):
+    from mjlab.envs import ManagerBasedRlEnv
+
+    cfg = make_bkick_env_cfg(**kwargs)
+    cfg.scene.num_envs = num_envs
+    cfg.seed = 0
+    return ManagerBasedRlEnv(cfg, device="cpu")
+
+
+class BKickTest(unittest.TestCase):
+    def test_their_kick_kicks_here(self):
+        """B-Human's trained kick, without noise or randomization: no falls,
+        kicks with both feet, mostly where asked."""
+        env = make_env(16, dr=False, noise=False, record=True)
+        actor = load_actor(KICK_CHECKPOINT)
+        term = env.command_manager.get_term("kick")
+        obs, _ = env.reset()
+        self.assertEqual(obs["actor"].shape, (16, ACTOR_DIM))
+        self.assertEqual(obs["critic"].shape, (16, ACTOR_DIM + PRIVILEGED_DIM))
+        falls = 0
+        with torch.inference_mode():
+            for _ in range(600):
+                obs, rew, terminated, _, _ = env.step(actor(obs["actor"]))
+                falls += int(terminated.sum())
+                self.assertTrue(torch.isfinite(rew).all())
+        env.close()
+        kicks = [k for k in term.kicks if k["full_window"]]
+        self.assertEqual(falls, 0)
+        self.assertGreater(len(kicks), 15)
+        self.assertLess(np.median([k["direction_error_deg"] for k in kicks]), 8.0)
+        self.assertGreater(np.mean([k["speed"] for k in kicks if k["strong"]]), 3.5)
+        self.assertTrue(0.1 < np.mean([k["right_foot"] for k in kicks]) < 0.9)
+
+    def test_inputs_match_their_robot_code(self):
+        """The 59 inputs equal bhuman_k1.kick_input (their WalkingEngine's
+        layout) for the same simulator state."""
+        env = make_env(2, dr=False, noise=False)
+        actor = load_actor(KICK_CHECKPOINT)
+        term = env.command_manager.get_term("kick")
+        act = env.action_manager.get_term("joint_pos")
+        model, data = B.make_bhuman_sim()
+        bh = B.BHumanK1()
+        obs, _ = env.reset()
+        with torch.inference_mode():
+            for step in range(60):
+                previous_ball = term.last_ball_rel.clone()  # what the next observation calls the old ball
+                obs, *_ = env.step(actor(obs["actor"]))
+                if step % 20 != 19:
+                    continue
+                for e in range(2):
+                    root, root_vel = (x[e].numpy() for x in term._free(term.robot))
+                    ball, ball_vel = (x[e].numpy() for x in term._free(term.ball))
+                    data.qpos[:] = np.concatenate([root, term.robot.data.joint_pos[e].numpy(), ball])
+                    data.qvel[:] = np.concatenate([root_vel, term.robot.data.joint_vel[e].numpy(), ball_vel])
+                    B.mujoco.mj_forward(model, data)
+                    bh.t_base = float(act.phase[e])
+                    bh.last_target[B.LEG] = act.clipped[e, :12].numpy() + B.OFFSET
+                    bh.raw_freq = float(act.clipped[e, 12])
+                    old = previous_ball[e].numpy().astype(float)
+                    bh.old_ball = old * min(1.0, B.BALL_CLIP / max(np.linalg.norm(old), 1e-9))
+                    bh.strong = bool(term.strong[e])
+                    bh.imprecise = bool(term.allow_deviation[e])
+                    bh.target_speed = float(term.target_speed()[e])
+                    seen = B.ball_input(model, data, float(term.global_direction[e]))
+                    near = seen.pos * min(1.0, B.BALL_CLIP / max(np.linalg.norm(seen.pos), 1e-9))
+                    theirs = bh.kick_input(model, data, seen, near)
+                    np.testing.assert_allclose(obs["actor"][e].numpy(), theirs, atol=3e-3)
+        env.close()
+
+    def test_training_env_runs_randomized(self):
+        """The training config (noise, randomization, final stage): finite
+        rewards and inputs; balls are replaced inside an episode."""
+        env = make_env(8)
+        actor = load_actor(KICK_CHECKPOINT)
+        term = env.command_manager.get_term("kick")
+        obs, _ = env.reset()
+        mass = env.sim.model.body_mass[:, term._trunk_id]
+        self.assertGreater(float(mass.max() - mass.min()), 0.1)
+        with torch.inference_mode():
+            for _ in range(300):
+                obs, rew, *_ = env.step(actor(obs["actor"]))
+                self.assertTrue(torch.isfinite(rew).all() and torch.isfinite(obs["critic"]).all())
+        self.assertGreater(int(term.ball_reset_counter.sum()) + int(term.metrics["kicks"].sum()), 0)
+        env.close()
+
+    def test_checkpoints_load(self):
+        """Both published networks load as 59-256-128-128-13 and give their
+        ONNX file's output."""
+        import onnxruntime as ort
+
+        x = torch.randn(5, ACTOR_DIM) * 0.3
+        for path in (KICK_CHECKPOINT, WALK_CHECKPOINT):
+            self.assertEqual(load_actor(path)(x).shape, (5, 13))
+        onnx = ort.InferenceSession(str(B.MODELS / "K1_kick_inner.onnx"), providers=["CPUExecutionProvider"])
+        ours = load_actor(KICK_CHECKPOINT)(x).detach().numpy()
+        np.testing.assert_allclose(ours, onnx.run(None, {"input": x.numpy()})[0], atol=1e-4)
+
+    def test_uniform_log(self):
+        d = uniform_log(20000, 0.4, 1.5, "cpu")
+        self.assertGreaterEqual(float(d.min()), 0.4)
+        self.assertLessEqual(float(d.max()), 0.4 + 1.1 / 0.994 + 1e-6)
+        self.assertTrue(0.7 < float(d.median()) < 0.95)
+        self.assertAlmostEqual(math.sqrt(2 * 0.3 * 20.0), 3.46, places=2)
+
+
+if __name__ == "__main__":
+    unittest.main()

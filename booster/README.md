@@ -413,7 +413,44 @@ PYTHONPATH=booster mjlab/.venv/bin/python -m k1_mjlab.scripts.kick_table --sim m
     --stance-gate --out runs/kick_table/k1_kick_mujoco_ball
 ```
 
-### Kick benchmark: theirs against ours under the same conditions
+### B-Human's kick training, ported (`Booster-K1-BKick`)
+
+B-Human published the training code of their K1 kick
+([bhuman/IsaacGymRL](https://github.com/bhuman/IsaacGymRL), Apache-2.0, IsaacGym). `k1_mjlab/bkick.py`
+is that environment in mjlab: one policy, no reference motion; the ball appears 0.4-1.5 m away at
+any bearing, still or rolling, and the robot walks to it and kicks it in a requested direction
+(the full circle) at a requested speed (0.55-3.46 m/s, or "strong"), three or four balls per
+episode. Same 59 inputs and 13 outputs as their robot code, so a policy trained here deploys
+through the `bhuman` task of `booster_deploy`. `docs/bhuman-kick-spec.md` describes their
+environment; the file's header lists what differs here.
+
+| Task | Starts from | Settings |
+|---|---|---|
+| `Booster-K1-BKick` | `policies/bhuman/K1_kick_inner.pth`, their trained kick | the last stage of their staged training |
+| `Booster-K1-BKick-From-Walk` | `policies/bhuman/K1_walk_start_for_kick.pth`, their walk | their first stage; the stages between are not automated |
+
+Check a policy (default: B-Human's own, the parity check of the port):
+
+```bash
+PYTHONPATH=booster mjlab/.venv/bin/python -m k1_mjlab.scripts.check_bkick --num-envs 64 --steps 1500
+PYTHONPATH=booster mjlab/.venv/bin/python -m k1_mjlab.scripts.check_bkick --noise --dr \
+    --checkpoint logs/rsl_rl/k1_bkick/<run>/model_3000.pt
+```
+
+It prints falls and kicks per minute, the direction error of the kicks, the speed of strong kicks,
+the speed error of the others and the share of right-foot kicks.
+
+Train (Antioch, as for the match kick; `K1_BALL_SIZE` picks the ball, default size 3):
+
+```bash
+antioch service exec --no-tty -- bash -c 'cd /workspace/project && export PYTHONPATH=/workspace/project/booster \
+    && mkdir -p runs && $MJLAB_PYTHON -u -m k1_mjlab.scripts.train Booster-K1-BKick \
+    --env.scene.num-envs 4096 --agent.logger tensorboard --agent.run-name bkick_v1 2>&1 | tee runs/train_bkick_v1.log'
+```
+
+Everything trained from B-Human's checkpoints or with this environment is declared in the TDP.
+
+## Kick benchmark: theirs against ours under the same conditions
 
 `kick_table` gives each kick its own setup, so its rows don't compare the two kicks:
 - B-Human's ball appears 0.5 m away and their network walks up to it.
