@@ -152,6 +152,9 @@ class BKickTest(unittest.TestCase):
         request and negative the wrong way."""
         from k1_mjlab.bkick import BALL_FACTOR, DRIBBLE_SPEED, wrap
 
+        # The kicks next to the dribbles follow the Receive rule.
+        self.assertTrue(make_bkick_env_cfg(dribble=True).commands["kick"].control_touch)
+        self.assertFalse(make_bkick_env_cfg(rolling=True).commands["kick"].control_touch)
         env = make_env(32, dribble=1.0, record=True)
         actor = load_actor(KICK_CHECKPOINT)
         term = env.command_manager.get_term("kick")

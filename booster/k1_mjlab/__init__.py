@@ -22,7 +22,7 @@
                                the robot (kicks of a moving ball)
   Booster-K1-BKick-Receive     Rolling, and a moving ball may be stopped with a
                                first touch before it is kicked
-  Booster-K1-BKick-Dribble     Rolling, and most requests are a dribble: keep
+  Booster-K1-BKick-Dribble     Receive, and most requests are a dribble: keep
                                the ball rolling in a direction at a speed;
                                start it from a run of ours (K1_BKICK_INIT)
   Booster-K1-BKick-From-Walk   the same, first stage of their training, from
@@ -228,7 +228,7 @@ register_mjlab_task(
     rl_cfg=make_bkick_rl_cfg("kick", experiment="k1_bkick_receive"),
 )
 
-# Rolling, with dribble requests next to the kicks: one policy for both.
+# Receive, with dribble requests next to the kicks: one policy for both.
 register_mjlab_task(
     task_id="Booster-K1-BKick-Dribble",
     env_cfg=make_bkick_env_cfg(dribble=True),

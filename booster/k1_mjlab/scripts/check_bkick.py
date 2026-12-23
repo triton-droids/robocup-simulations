@@ -138,13 +138,14 @@ def main() -> int:
     p.add_argument("--receive", action="store_true",
                    help="Booster-K1-BKick-Receive conditions (implies --rolling): a control touch is not the kick")
     p.add_argument("--dribble", nargs="?", const=1.0, type=float, default=0.0, metavar="SHARE",
-                   help="dribble requests (implies --rolling): every request, or this share (training: 0.6)")
+                   help="dribble requests (implies --receive): every request, or this share (training: 0.6)")
     p.add_argument("--first-stage", action="store_true", help="their first training stage's ball handling")
     p.add_argument("--device", default="cpu")
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--out", help="write the result as JSON here")
     args = p.parse_args()
-    args.rolling = args.rolling or args.dribble > 0 or args.receive
+    args.receive = args.receive or args.dribble > 0  # the dribble task's kicks follow the Receive rule
+    args.rolling = args.rolling or args.receive
     ours = args.plus or args.rolling
     result = run(args.checkpoint, args.num_envs, args.steps, args.noise or ours, args.dr or ours,
                  not args.first_stage, args.device, args.seed, ours, args.rolling, args.dribble,

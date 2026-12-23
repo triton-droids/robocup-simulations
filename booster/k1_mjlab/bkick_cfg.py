@@ -32,7 +32,7 @@ With ``rolling`` (task Booster-K1-BKick-Rolling), plus and:
 With ``receive`` (task Booster-K1-BKick-Receive), rolling and:
   - a touch that only slows or deflects a moving ball is a control touch, not
     the kick: the ball stays and is kicked next (bkick.py, "Control touch").
-With ``dribble`` (task Booster-K1-BKick-Dribble), rolling and:
+With ``dribble`` (task Booster-K1-BKick-Dribble), receive and:
   - DRIBBLE_PROBABILITY of the requests are a dribble: keep the ball rolling
     in a direction at 0.3-1.0 m/s and stay with it (bkick.py, "Dribble");
     the others are kicks as before, often of the ball just dribbled.
@@ -207,11 +207,12 @@ def make_bkick_env_cfg(play: bool = False, final: bool = True, dr: bool = True, 
     from their trained kick; False: the first stage (K1_Ball.yaml as
     published), for training from their walk. play: one env, no randomization,
     no noise. plus: our friction, perception and ball motion; rolling: plus,
-    and balls that roll in (module docstring). dribble: rolling, and this
+    and balls that roll in (module docstring). dribble: receive, and this
     share of the requests (True: DRIBBLE_PROBABILITY) are a dribble (bkick.py).
     receive: rolling, and a moving ball may be stopped before it is kicked."""
     dribble = DRIBBLE_PROBABILITY if dribble is True else float(dribble)
-    rolling = rolling or dribble > 0 or receive
+    receive = receive or dribble > 0  # the kicks next to the dribbles follow the Receive rule
+    rolling = rolling or receive
     plus = plus or rolling
     if play:
         dr = noise = False
