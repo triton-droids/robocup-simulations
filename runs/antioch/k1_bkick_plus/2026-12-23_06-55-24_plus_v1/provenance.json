@@ -1,0 +1,20 @@
+{
+  "task": "Booster-K1-BKick-Plus",
+  "run_name": "plus_v1",
+  "source_commit": "2d2aea2feedead19c2e1958af9bb6fa04328a5a4",
+  "starting_policy": "booster/policies/bhuman/K1_kick_inner.pth",
+  "starting_policy_sha256": "f70cf458855873f7677976310e310441ad7f740c92c0884f4ed046ebd4294927",
+  "ball_size": 4,
+  "num_envs": 4096,
+  "iterations": 3000,
+  "training_exit_code": 0,
+  "evaluation": "unrun",
+  "hardware_deployment": "none",
+  "uncompressed_log_sha256": "05e1a01c42b4489e857ffff903c2531e57f541d5f755dbf9a85d8ff0f4510275",
+  "files_sha256": {
+    "model_2999.pt": "99386fb4844f58d9d53aba36fe73e49ea1e9657232f41bfe5455e9d114ae2ecd",
+    "params/agent.yaml": "019cbe290102213e565b4045959d4e994c0acc2a645b20305b547a2f4445f4ca",
+    "params/env.yaml": "a9e86ee1978bfa9b839d85f607d074e981f79fe00700a992a73c24b3a8b1e6f5",
+    "train_plus_v1.log.gz": "f6820bd8a13727120ea77ea0cb9724cec966f97dfdcae00b9103ad82a70beb57"
+  }
+}
