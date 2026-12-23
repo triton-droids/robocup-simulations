@@ -144,6 +144,40 @@ class BKickTest(unittest.TestCase):
         ours = load_actor(KICK_CHECKPOINT)(x).detach().numpy()
         np.testing.assert_allclose(ours, onnx.run(None, {"input": x.numpy()})[0], atol=1e-4)
 
+    def test_training_starts_from_a_run_of_ours(self):
+        """$K1_BKICK_INIT takes a checkpoint saved by one of our runs: the next
+        run's actor, critic and action noise are that checkpoint's, not
+        B-Human's."""
+        import os
+        import tempfile
+        from dataclasses import asdict
+        from unittest import mock
+
+        from mjlab.rl import MjlabOnPolicyRunner, RslRlVecEnvWrapper
+        from mjlab.tasks.registry import load_rl_cfg, load_runner_cls
+
+        task = "Booster-K1-BKick-Rolling"
+        env = RslRlVecEnvWrapper(make_env(plus=True, rolling=True), clip_actions=None)
+        runner_cls = load_runner_cls(task) or MjlabOnPolicyRunner
+        agent = asdict(load_rl_cfg(task))
+        with tempfile.TemporaryDirectory() as tmp:
+            first = runner_cls(env, agent, log_dir=None, device="cpu")
+            theirs = {k: v.clone() for k, v in first.alg.actor.state_dict().items()}
+            with torch.no_grad():
+                for net in (first.alg.actor, first.alg.critic):
+                    for param in net.parameters():
+                        param.add_(0.01)
+            path = os.path.join(tmp, "model_0.pt")
+            first.save(path)
+            saved = torch.load(path, map_location="cpu", weights_only=False)
+            with mock.patch.dict(os.environ, {"K1_BKICK_INIT": path}):
+                second = runner_cls(env, agent, log_dir=None, device="cpu")
+        for part, net in (("actor_state_dict", second.alg.actor), ("critic_state_dict", second.alg.critic)):
+            for name, value in net.state_dict().items():
+                self.assertTrue(torch.equal(value, saved[part][name]), (part, name))
+        self.assertTrue(any(not torch.equal(v, theirs[k]) for k, v in second.alg.actor.state_dict().items()))
+        env.close()
+
     def test_uniform_log(self):
         d = uniform_log(20000, 0.4, 1.5, "cpu")
         self.assertGreaterEqual(float(d.min()), 0.4)

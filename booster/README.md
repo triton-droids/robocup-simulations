@@ -456,6 +456,20 @@ antioch service cp sim:/workspace/project/logs/rsl_rl/k1_bkick_plus/<run> runs/a
 antioch session release
 ```
 
+A run starts from B-Human's kick unless `K1_BKICK_INIT` names another checkpoint: theirs or a
+`model_*.pt` of one of our runs, so runs chain (Plus, then Rolling from the Plus result). Antioch
+copies only `booster/` to the session, so put the checkpoint there first:
+
+```bash
+cp runs/antioch/k1_bkick_plus/<run>/model_2999.pt booster/policies/k1_bkick_plus_v1.pt
+antioch service exec --no-tty -- bash -c 'cd /workspace/project && export PYTHONPATH=/workspace/project/booster \
+    && export K1_BALL_SIZE=4 K1_BKICK_INIT=/workspace/project/booster/policies/k1_bkick_plus_v1.pt \
+    && mkdir -p runs && $MJLAB_PYTHON -u -m k1_mjlab.scripts.train Booster-K1-BKick-Rolling \
+    --env.scene.num-envs 4096 --agent.logger tensorboard --agent.run-name rolling_v1 2>&1 | tee runs/train_rolling_v1.log'
+```
+
+The log's line `[bkick] training starts from ...` names the checkpoint that was used.
+
 Score the result under the same conditions, next to B-Human's own kick (the default checkpoint):
 
 ```bash

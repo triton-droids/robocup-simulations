@@ -1,5 +1,6 @@
 """PPO for the B-Human kick environment: starts from their published
-networks and keeps the action noise in their entropy band.
+networks, or from a run of ours ($K1_BKICK_INIT), and keeps the action noise
+in their entropy band.
 
 Their checkpoints (policies/bhuman/*.pth, from bhuman/IsaacGymRL
 pre-trained/WalkAndKick, Apache-2.0) hold {"model": {actor.N.*, critic.N.*,
@@ -54,6 +55,19 @@ def load_bhuman(actor: torch.nn.Module, critic: torch.nn.Module | None, checkpoi
         actor.distribution.log_std_param.copy_(state["logstd"].flatten())
 
 
+def load_start(actor: torch.nn.Module, critic: torch.nn.Module | None, checkpoint) -> None:
+    """Start training from a checkpoint: B-Human's ({"model": ...}) or one
+    saved by a run of ours ({"actor_state_dict": ...}), so that runs chain.
+    Networks and action noise only; the optimizer starts fresh either way."""
+    state = torch.load(checkpoint, map_location="cpu", weights_only=False)
+    if "actor_state_dict" not in state:
+        load_bhuman(actor, critic, checkpoint)
+        return
+    actor.load_state_dict(state["actor_state_dict"])
+    if critic is not None:
+        critic.load_state_dict(state["critic_state_dict"])
+
+
 def action_entropy(actor: torch.nn.Module) -> float:
     log_std = actor.distribution.log_std_param
     log_std = log_std.detach()
@@ -61,14 +75,17 @@ def action_entropy(actor: torch.nn.Module) -> float:
 
 
 class BKickPPO(PPO):
-    """From their trained kick ($K1_BKICK_INIT, default K1_kick_inner.pth)."""
+    """From $K1_BKICK_INIT (their checkpoint or a model_*.pt of ours);
+    default their trained kick, K1_kick_inner.pth."""
 
     checkpoint = KICK_CHECKPOINT
     entropy_band = ENTROPY_BAND_FINAL
 
     def __init__(self, actor, critic, storage, **kwargs):
         super().__init__(actor, critic, storage, **kwargs)
-        load_bhuman(self.actor, self.critic, os.environ.get("K1_BKICK_INIT", self.checkpoint))
+        start = os.environ.get("K1_BKICK_INIT") or self.checkpoint
+        load_start(self.actor, self.critic, start)
+        print(f"[bkick] training starts from {start}", flush=True)
 
     def update(self) -> dict[str, float]:
         entropy = action_entropy(self.actor)
