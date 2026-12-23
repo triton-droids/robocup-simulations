@@ -276,20 +276,21 @@ class DeploySafetyTest(unittest.TestCase):
 
         def fresh():
             p.time, p.chasing, p.chase_cmd, p._kick_until, p.kicks = 0.0, True, [0.0] * 3, None, 0
-            seen[0] = (0.6, 0.0, 0.05, 0.1)
+            p._next_note = 0.0
+            seen[0] = (0.6, 0.0, 0.55, 1.6)  # as the K1 reports a ball lying still
             stick.lin_vel_x = 0.0
 
         fresh()
         p.chasing = False
         self.assertIsNone(p._ball())  # never without Y
-        for far in (None, (0.9, 0.0, 0.05, 0.1), (0.4, 0.4, 0.05, 0.1), (0.6, 0.0, 0.3, 0.1),
-                    (0.6, 0.0, 0.05, 1.5)):
+        for far in (None, (0.9, 0.0, 0.05, 0.1), (0.4, 0.4, 0.05, 0.1), (0.6, 0.0, 1.0, 0.1),
+                    (0.6, 0.0, 0.05, 2.5)):
             fresh()
             seen[0] = far
             self.assertIsNone(p._ball(), far)
         ends = dict(stick=lambda: setattr(stick, "lin_vel_x", 0.1), y=lambda: presses.append(1),
                     left=lambda: seen.__setitem__(0, (1.5, 0.0, 0.05, 0.0)),
-                    lost=lambda: (seen.__setitem__(0, None), setattr(p, "time", 0.6)),
+                    lost=lambda: (seen.__setitem__(0, None), setattr(p, "time", p.cfg.lost_s + 0.1)),
                     time=lambda: setattr(p, "time", p.cfg.kick_s))
         for why, end in ends.items():
             fresh()
