@@ -11,6 +11,8 @@ What must hold, and why:
   after a random one runs on the model as compiled.
 - With no delay and gains x1 the benchmark's PD is bhuman_k1.pd_step with
   the ankle linkage, step for step.
+- A ball that rolls in and is seen late and at the camera's rate is still
+  kicked (perception delay only shows on a rolling ball).
 - Each policy kind kicks a ball on its nominal spot from standing without
   falling (ball size 1: the suite's process has k1_mjlab.ball at its
   default). A ball placed touching the robot is flagged and left out of
@@ -104,6 +106,13 @@ class TrialTest(unittest.TestCase):
             self.assertTrue(r["hit"], policy)
             self.assertGreater(r["ball_speed"], 2.0, policy)
             self.assertLess(r["aim_error_deg"], 25.0, policy)
+
+    def test_rolling_ball_seen_late(self):
+        # A ball rolling in at 0.5 m/s, seen 65 ms late at 25 Hz: still kicked.
+        r = KB.run_trial(job("bhuman", ball_roll=0.5, roll_dir=3.14, ball_delay_s=0.065, ball_rate_hz=25.0))
+        self.assertFalse(r["fell"])
+        self.assertTrue(r["hit"])
+        self.assertGreater(r["ball_speed"], 2.0)
 
     def test_ball_on_the_robot_is_left_out(self):
         r = KB.run_trial(job("bhuman", error=[-0.22, 0.05]))  # on the feet

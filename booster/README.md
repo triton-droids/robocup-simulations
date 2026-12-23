@@ -460,6 +460,12 @@ PYTHONPATH=booster mjlab/.venv/bin/python booster/kick_benchmark.py --policies b
     --out runs/kick_benchmark/match_v1
 ```
 
+Perception and a moving ball, for seen kicks:
+- `--ball-delay-ms` and `--ball-rate-hz`: the ball estimate arrives that late and updates at that rate.
+- `--ball-roll <m/s>`: the ball rolls in toward the kick spot from a random direction in front.
+
+A still ball looks the same when seen late, so delay only shows together with `--ball-roll`.
+
 It writes `trials.jsonl`, `summary.json` and `summary.md` (overall, then by ball size, start,
 aim and physics). The default grid is 400 trials for each policy, about 25 min on 8 workers;
 `--runs` sets the trials per cell.

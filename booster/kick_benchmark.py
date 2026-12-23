@@ -48,7 +48,14 @@ Ball placement: each kick's own nominal spot, plus the trial's error.
   - B-Human: (0.25, -0.05) m, robot frame (where k1_bhuman_kick assumes it)
   - ours: where its clip's strike meets the ball (kick_clip.py)
 "Seen" and "blind" separate what the kick does with a perfect ball estimate
-from what it does with none.
+from what it does with none. --ball-delay-ms and --ball-rate-hz make the
+seen estimate late and slow, as a camera pipeline does: the ball's world
+position and velocity are sampled at that rate and delivered that late
+(the robot's own odometry is taken as exact). A still ball looks the same
+late, so delay only shows with --ball-roll: the ball then rolls in toward
+the kick spot from a random direction in front, to arrive 0.5 s after the
+kick request; it counts as hit when its velocity jumps, and its travel and
+aim error are measured from where it was hit.
 
 Both get the same robot model and the same torque path:
   - the torques are clipped at the policy's own per-joint limits (ours:
@@ -91,6 +98,7 @@ BHUMAN_SPOT = (0.25, -0.05)  # booster_deploy BHumanKickPolicyCfg.ball_xy
 BHUMAN_BLIND_S = 1.0  # BHumanKickPolicyCfg.kick_s
 AIMS_DEG = (0.0, 15.0, -15.0, 30.0, -30.0)
 ON_TARGET_DEG, ON_TARGET_M = 10.0, 1.0
+ROLL_LEAD_S = 0.5  # a rolling ball reaches the kick spot this long after the kick request
 nan = float("nan")
 
 
@@ -112,6 +120,9 @@ def trials(args) -> list[dict]:
                             "physics": physics, "seed": [args.seed, i],
                             "error": rng.uniform(-args.placement, args.placement, 2).tolist(),
                             "walk_s": 2.0 + rng.uniform(0.0, 1.0),
+                            # A rolling ball's direction of travel, robot frame: toward the
+                            # robot or across its front (drawn last: earlier draws keep their values).
+                            "roll_dir": math.radians(rng.uniform(90.0, 270.0)),
                         })
     return out
 
@@ -268,6 +279,7 @@ def make_our_policy(checkpoint: str):
         aim = 0.0
         blind = False
         blind_ball = None  # (1, 3) world: the nominal spot a blind kick is told
+        seen_ball = None  # (1, 3) world: the perceived ball of a seen kick (delayed), None: the true one
 
         def kick_observation(self, root_pos, root_quat, ball_pos) -> torch.Tensor:
             """The aim, and for a blind kick the ball input as training's
@@ -275,6 +287,8 @@ def make_our_policy(checkpoint: str):
             frame of the clip's reference root."""
             from mjlab.utils.lab_api.math import quat_apply, quat_apply_inverse, quat_mul
 
+            if self.seen_ball is not None:
+                ball_pos = self.seen_ball
             obs = super().kick_observation(root_pos, root_quat, ball_pos)
             obs[0, -2] = self.aim / AIM_REF
             if self.blind:
@@ -366,6 +380,12 @@ def run_trial(job: dict) -> dict:
     start = nominal + rotate(job["error"], yaw)
     data.qpos[nq:nq + 7] = [*start, radius, 1.0, 0.0, 0.0, 0.0]
     data.qvel[nv:nv + 6] = 0.0
+    rolling = job.get("ball_roll", 0.0) > 0.0
+    if rolling:  # rolls in to reach the spot (plus the error) after ROLL_LEAD_S
+        v = job["ball_roll"] * rotate((1.0, 0.0), yaw + job["roll_dir"])
+        start = start - v * ROLL_LEAD_S
+        data.qpos[nq:nq + 2] = start
+        data.qvel[nv:nv + 6] = [v[0], v[1], 0.0, -v[1] / radius, v[0] / radius, 0.0]  # no slip
     mujoco.mj_forward(model, data)
     ball_geom = model.ngeom - 1
     for c in data.contact[: data.ncon]:  # placed touching the robot: not a kick, left out of the scores
@@ -375,19 +395,44 @@ def run_trial(job: dict) -> dict:
             return result
 
     hit_step, peak, i = None, 0.0, 0
+    hit_pos, last_vel = start.copy(), data.qvel[nv:nv + 2].copy()
 
     def after_step() -> bool:
         """Track the ball; True if the robot fell."""
-        nonlocal hit_step, peak
-        if hit_step is None and np.linalg.norm(data.qpos[nq:nq + 2] - start) > 0.01:
+        nonlocal hit_step, peak, hit_pos, last_vel
+        vel = data.qvel[nv:nv + 2].copy()
+        # A still ball is hit once it moved 1 cm; a rolling one once its velocity jumps.
+        moved = np.linalg.norm(vel - last_vel) > 0.2 if rolling else np.linalg.norm(data.qpos[nq:nq + 2] - start) > 0.01
+        last_vel = vel
+        if hit_step is None and moved:
             hit_step = i
+            if rolling:
+                hit_pos = data.qpos[nq:nq + 2].copy()
         if hit_step is not None:
             peak = max(peak, float(np.linalg.norm(data.qvel[nv:nv + 2])))
         return bool(B.down(data))
 
+    # Perception of a seen kick: the ball's world position and velocity,
+    # sampled at ball_rate_hz and delivered ball_delay_s late (0, 0: the true
+    # ball every step). World frame: the robot's odometry is taken as exact.
+    delay, period = job.get("ball_delay_s", 0.0), 1.0 / job["ball_rate_hz"] if job.get("ball_rate_hz") else 0.0
+    samples: deque = deque()
+    seen = {"t": 0.0, "next": 0.0, "obs": (np.array([*start, radius]), np.zeros(3))}
+
+    def perceive():
+        t = seen["t"]
+        if t >= seen["next"] - 1e-9:
+            samples.append((t, data.qpos[nq:nq + 3].copy(), data.qvel[nv:nv + 3].copy()))
+            seen["next"] = t + period if period else t
+        while samples and samples[0][0] <= t - delay + 1e-9:
+            seen["obs"] = samples.popleft()[1:]
+        seen["t"] = t + POLICY_DT
+        return seen["obs"]
+
     fell = False
     if ours:
         for i in range(pol.clip.num_frames):
+            pol.seen_ball = torch.tensor(perceive()[0][None], dtype=torch.float32)
             step((0.0, 0.0, 0.0))
             if fell := after_step():
                 break
@@ -399,7 +444,10 @@ def run_trial(job: dict) -> dict:
                 break
     else:
         for i in range(round(job["kick_s"] / POLICY_DT)):
-            step((0.0, 0.0, 0.0), B.ball_input(model, data, target_dir))
+            pos, vel = perceive()
+            origin, yaw_now = B.robot_frame(model, data)
+            step((0.0, 0.0, 0.0), B.Ball(rotate(pos[:2] - origin, -yaw_now), rotate(vel[:2], -yaw_now),
+                                         wrap(target_dir - yaw_now)))
             if fell := after_step():
                 break
             if hit_step is not None and (i - hit_step) * POLICY_DT >= job["touch_s"]:
@@ -410,7 +458,9 @@ def run_trial(job: dict) -> dict:
             step((0.0, 0.0, 0.0))
             if fell := after_step():
                 break
-    travel = data.qpos[nq:nq + 2] - start
+    travel = data.qpos[nq:nq + 2] - hit_pos  # a rolling ball: from where it was hit
+    if rolling and hit_step is None:
+        travel = np.zeros(2)
     result.update(fell=fell, travel=float(np.linalg.norm(travel)))
     if hit_step is not None:
         result.update(hit=True, time_to_hit=hit_step * POLICY_DT, ball_speed=peak)
@@ -509,6 +559,13 @@ def main() -> int:
     p.add_argument("--kick-s", type=float, default=3.0, help="bhuman: longest kick window without a touch")
     p.add_argument("--touch-s", type=float, default=0.3, help="bhuman: kick window after the first touch")
     p.add_argument("--after-s", type=float, default=2.0, help="seconds after the kick that still count")
+    p.add_argument("--ball-roll", type=float, default=0.0,
+                   help="m/s: the ball rolls in toward the kick spot at this speed, from a random direction "
+                        "in front (0: a still ball)")
+    p.add_argument("--ball-delay-ms", type=float, default=0.0,
+                   help="seen kicks: the ball estimate arrives this late (perception delay)")
+    p.add_argument("--ball-rate-hz", type=float, default=0.0,
+                   help="seen kicks: the ball estimate updates at this rate (0: every policy step, 50 Hz)")
     p.add_argument("--no-stance-gate", action="store_true", help="ours: kick without the stance gate")
     p.add_argument("--workers", type=int, default=8)
     p.add_argument("--seed", type=int, default=0)
@@ -525,7 +582,8 @@ def main() -> int:
                        for c in args.checkpoint]
         else:
             labels.append((name, None, name))
-    settings = {"walk_vx": args.walk_vx, "stand_s": args.stand_s, "stop_s": args.stop_s, "kick_s": args.kick_s,
+    settings = {"ball_roll": args.ball_roll, "ball_delay_s": args.ball_delay_ms / 1000.0, "ball_rate_hz": args.ball_rate_hz,
+                "walk_vx": args.walk_vx, "stand_s": args.stand_s, "stop_s": args.stop_s, "kick_s": args.kick_s,
                 "touch_s": args.touch_s, "after_s": args.after_s, "stance_gate": not args.no_stance_gate}
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -544,7 +602,8 @@ def main() -> int:
         for r in rows:
             f.write(json.dumps(r) + "\n")
     header = (f"Plain MuJoCo, {args.runs} trials per cell, seed {args.seed}, placement +-{args.placement} m, "
-              f"walk {args.walk_vx} m/s then stop {args.stop_s} s. Policies: "
+              f"walk {args.walk_vx} m/s then stop {args.stop_s} s, ball rolling {args.ball_roll} m/s, seen-ball delay {args.ball_delay_ms:.0f} ms at "
+              f"{args.ball_rate_hz or 50:.0f} Hz. Policies: "
               + ", ".join(f"{lab} ({c or n})" for n, c, lab in labels))
     summary = report(rows, out, header)
     for pol, s in summary["overall"].items():
