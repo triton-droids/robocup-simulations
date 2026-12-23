@@ -27,8 +27,11 @@ fork of Booster's booster_gym).
   K1_kick_inner.pth           the trained kick (the network of K1_kick_inner.onnx, with
                               its critic): actor 59-256-128-128-13, critic 75-256-256-128-1
   K1_walk_start_for_kick.pth  the walk their kick training starts from, same sizes
+  K1_walk.pth                 the trained walk (the network of K1_walk.onnx, with its
+                              critic): actor 344-256-128-128-13, critic 359-256-256-128-1
 
-booster/k1_mjlab/bkick.py ports the environment they were trained in
+booster/k1_mjlab/bkick.py ports the environment the kick was trained in
 (envs/t1_ball.py, envs/K1_Ball.yaml); docs/bhuman-kick-spec.md describes it.
+booster/k1_mjlab/bwalk.py ports the walk's (envs/t1.py, envs/K1.yaml).
 Training on from these checkpoints is B-Human's work continued: declare it
 in the TDP.

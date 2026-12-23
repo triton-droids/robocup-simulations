@@ -80,12 +80,14 @@ class BKickPPO(PPO):
 
     checkpoint = KICK_CHECKPOINT
     entropy_band = ENTROPY_BAND_FINAL
+    init_variable = "K1_BKICK_INIT"
+    tag = "bkick"
 
     def __init__(self, actor, critic, storage, **kwargs):
         super().__init__(actor, critic, storage, **kwargs)
-        start = os.environ.get("K1_BKICK_INIT") or self.checkpoint
+        start = os.environ.get(self.init_variable) or self.checkpoint
         load_start(self.actor, self.critic, start)
-        print(f"[bkick] training starts from {start}", flush=True)
+        print(f"[{self.tag}] training starts from {start}", flush=True)
 
     def update(self) -> dict[str, float]:
         entropy = action_entropy(self.actor)

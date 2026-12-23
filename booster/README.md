@@ -496,6 +496,48 @@ K1_BALL_SIZE=4 PYTHONPATH=booster mjlab/.venv/bin/python -m k1_mjlab.scripts.che
 
 Everything trained from B-Human's checkpoints or with this environment is declared in the TDP.
 
+### B-Human's walk training, ported (`Booster-K1-BWalk`)
+
+`k1_mjlab/bwalk.py` is their walk training environment (IsaacGymRL task `K1`: `envs/t1.py`,
+`envs/K1.yaml`) in mjlab, as `bkick.py` is for the kick: the same 344 inputs (10-step history),
+13 outputs, velocity commands (forward -1 to 2 m/s, sideways +-1 m/s, turn +-1.5 rad/s, a tenth
+of them "stand"), rewards, noise, pushes and randomization, on our robot model with their
+real-robot gains. Training starts from their trained walk (`policies/bhuman/K1_walk.pth`, the
+network of `K1_walk.onnx` with its critic) and uses their left-right symmetry (mirrored samples
+and a symmetry loss, through rsl_rl's symmetry extension). The module docstrings of `bwalk.py`
+and `bwalk_cfg.py` list what differs from their training; the largest is flat ground (theirs is
+rough).
+
+| Task | Starts from | Conditions |
+|---|---|---|
+| `Booster-K1-BWalk` | their walk (`K1_walk.pth`) | Their environment: joint friction 0-2 N m on every leg joint |
+| `Booster-K1-BWalk-Plus` | the same | Joint friction per joint from our gantry fit |
+
+Train (Antioch, as for the kick). `K1_BWALK_INIT` names another checkpoint to start from: theirs
+or a `model_*.pt` of one of our runs, copied under `booster/` as for the kick.
+
+```bash
+antioch session new --idle-timeout 2h
+antioch service exec --no-tty -- bash -c 'cd /workspace/project && export PYTHONPATH=/workspace/project/booster \
+    && mkdir -p runs && $MJLAB_PYTHON -u -m k1_mjlab.scripts.train Booster-K1-BWalk-Plus \
+    --env.scene.num-envs 4096 --agent.logger tensorboard --agent.run-name walk_plus_v1 2>&1 | tee runs/train_walk_plus_v1.log'
+antioch service cp sim:/workspace/project/logs/rsl_rl/k1_bwalk_plus/<run> runs/antioch/k1_bwalk_plus/<run>
+antioch session release
+```
+
+Score a walk at fixed commands (stand, forward 0.5-2.0 m/s, back, sideways, turn, a curve), next
+to B-Human's own (the default checkpoint):
+
+```bash
+PYTHONPATH=booster mjlab/.venv/bin/python -m k1_mjlab.scripts.check_bwalk            # no noise, no randomization
+PYTHONPATH=booster mjlab/.venv/bin/python -m k1_mjlab.scripts.check_bwalk --plus \
+    --checkpoint runs/antioch/k1_bwalk_plus/<run>/model_2999.pt
+```
+
+It prints falls per robot-minute, the mean velocity error per axis and, per command, the velocity
+reached and the falls. `--plus` scores under the Plus task's conditions (noise, randomization,
+pushes).
+
 ## Kick benchmark: theirs against ours under the same conditions
 
 `kick_table` gives each kick its own setup, so its rows don't compare the two kicks:

@@ -27,6 +27,10 @@
                                start it from a run of ours (K1_BKICK_INIT)
   Booster-K1-BKick-From-Walk   the same, first stage of their training, from
                                their walk
+  Booster-K1-BWalk             B-Human's walk training environment (bwalk.py):
+                               follow a velocity command, stand on zero; trains
+                               on from their trained walk
+  Booster-K1-BWalk-Plus        the same with our measured joint friction
 
 Files
   robot.py         the K1 entity: Booster's XML, PD gains and default pose
@@ -49,8 +53,13 @@ Files
                    observations, actions and rewards
   bkick_cfg.py     its robot, scene, randomization and PPO settings
   bkick_train.py   PPO starting from B-Human's checkpoints, their entropy band
+  bwalk.py         B-Human's walk environment: commands, pushes, their
+                   observations (10-step history), rewards, the mirror
+  bwalk_cfg.py     its robot, scene, randomization and PPO settings
+  bwalk_train.py   PPO starting from B-Human's walk, with their symmetry
   scripts/         train.py (mjlab's, with these tasks), checks of trained
-                   runs (check_walk, check_critic, check_kick, kick_table),
+                   runs (check_walk, check_critic, check_kick, kick_table,
+                   check_bkick, check_bwalk),
                    reward_audit.py (walk reward calibration), teleop.py
 
 The policy contract (joint order, gains, scales) is in ../k1_contract.py.
@@ -61,6 +70,7 @@ import math
 from mjlab.tasks.registry import register_mjlab_task
 
 from k1_mjlab.bkick_cfg import make_bkick_env_cfg, make_bkick_rl_cfg
+from k1_mjlab.bwalk_cfg import make_bwalk_env_cfg, make_bwalk_rl_cfg
 from k1_mjlab.env_cfg import make_k1_kick_env_cfg, make_k1_walk_env_cfg
 from k1_mjlab.kick import policy_clip
 from k1_mjlab.kick_curriculum import SPEED_LEVELS
@@ -234,4 +244,20 @@ register_mjlab_task(
     env_cfg=make_bkick_env_cfg(dribble=True),
     play_env_cfg=make_bkick_env_cfg(play=True, dribble=True),
     rl_cfg=make_bkick_rl_cfg("kick", experiment="k1_bkick_dribble"),
+)
+
+
+# B-Human's walk training environment (bwalk.py), from their trained walk, to
+# train it on with our robot model. Plus: our measured joint friction.
+register_mjlab_task(
+    task_id="Booster-K1-BWalk",
+    env_cfg=make_bwalk_env_cfg(),
+    play_env_cfg=make_bwalk_env_cfg(play=True),
+    rl_cfg=make_bwalk_rl_cfg(),
+)
+register_mjlab_task(
+    task_id="Booster-K1-BWalk-Plus",
+    env_cfg=make_bwalk_env_cfg(plus=True),
+    play_env_cfg=make_bwalk_env_cfg(play=True, plus=True),
+    rl_cfg=make_bwalk_rl_cfg(experiment="k1_bwalk_plus"),
 )
