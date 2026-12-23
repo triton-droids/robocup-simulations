@@ -8,6 +8,9 @@
                                speed curriculum, ball randomization
   Booster-K1-Kick-Aim          aim (paper Stage 3): shooting rewards, from a
                                Stage 2 kick (default policies/k1_kick.pt)
+  Booster-K1-Kick-Match        the aimed kick for matches: robot randomization,
+                               aim +-30 deg, from policies/k1_kick_aim.pt; run
+                               with K1_BALL_SIZE=3 (the league's ball)
 
 Files
   robot.py         the K1 entity: Booster's XML, PD gains and default pose
@@ -33,17 +36,20 @@ Files
 The policy contract (joint order, gains, scales) is in ../k1_contract.py.
 """
 
+import math
+
 from mjlab.tasks.registry import register_mjlab_task
 
 from k1_mjlab.env_cfg import make_k1_kick_env_cfg, make_k1_walk_env_cfg
 from k1_mjlab.kick import policy_clip
 from k1_mjlab.kick_curriculum import SPEED_LEVELS
-from k1_mjlab.kick_train import aim_start_checkpoint
+from k1_mjlab.kick_train import aim_start_checkpoint, match_start_checkpoint
 from k1_mjlab.rl_cfg import (
     AIM_RAMP_ITERATIONS,
     make_k1_critic_rl_cfg,
     make_k1_kick_aim_rl_cfg,
     make_k1_kick_critic_rl_cfg,
+    make_k1_kick_match_rl_cfg,
     make_k1_kick_train_rl_cfg,
     make_k1_kick_walk_critic_rl_cfg,
     make_k1_kick_walk_train_rl_cfg,
@@ -131,4 +137,26 @@ register_mjlab_task(
     play_env_cfg=make_k1_kick_env_cfg(play=True, kick_probability=1.0, shooting_ramp_steps=0,
                                       clip_file=_aim_clip),
     rl_cfg=_aim_rl,
+)
+
+
+# Match kick: Aim from the aimed kick, with the robot randomized for
+# sim-to-real (env_cfg.add_robot_dr), the ball randomized, aim +-30 deg and
+# the shooting terms at full weight from the start (the start policy already
+# aims). The ball size comes from $K1_BALL_SIZE (ball.py); train with 3.
+MATCH_AIM_RANGE = math.radians(30.0)
+_match_clip = str(policy_clip(match_start_checkpoint()))
+register_mjlab_task(
+    task_id="Booster-K1-Kick-Match",
+    env_cfg=make_k1_kick_env_cfg(
+        **KICK_TRAIN_ENV,
+        shooting_ramp_steps=0,
+        clip_file=_match_clip,
+        ball_dr=True,
+        robot_dr=True,
+        aim_range=MATCH_AIM_RANGE,
+    ),
+    play_env_cfg=make_k1_kick_env_cfg(play=True, kick_probability=1.0, shooting_ramp_steps=0,
+                                      clip_file=_match_clip, aim_range=MATCH_AIM_RANGE),
+    rl_cfg=make_k1_kick_match_rl_cfg(),
 )

@@ -1,11 +1,8 @@
 """The ball: a free sphere next to the robot, one per env.
 
-Size. RoboCup Humanoid League rules (2024 and 2025, Law 2) ask for a "FIFA
-size 1" ball in KidSize (robots 40-100 cm tall, the K1 is ~0.95 m) and give no
-numbers. Size 1 is 46-51 cm around, so the radius is 7.3-8.1 cm; we take
-0.077 m. Its mass is only quoted by retailers (195-205 g, one source; the 2015
-rules said "about 150 g"), so 0.2 kg is a nominal value that training should
-randomize.
+Size. The default is FIFA size 1 (46-51 cm around: r 0.077 m, 0.2 kg
+nominal, as older KidSize rules asked), which every kick so far trained on.
+The K1's division plays size 3 or 4: set K1_BALL_SIZE=3 or 4 (BALL_SIZES).
 
 Where it is:
   kick mode  in front of the robot at an offset given in the robot's heading
@@ -22,6 +19,7 @@ and where the robot was just put.
 
 from __future__ import annotations
 
+import os
 from typing import TYPE_CHECKING
 
 import mujoco
@@ -37,8 +35,18 @@ if TYPE_CHECKING:
     from mjlab.entity import Entity
 
 BALL = "ball"
-BALL_RADIUS = 0.077  # m, FIFA size 1 (46-51 cm around)
-BALL_MASS = 0.2  # kg, nominal
+# FIFA size: (radius m, mass kg). Size 1 is what every kick so far trained on.
+# The Humanoid League Middle division (the K1's) plays a size 3 or 4 ball
+# (docs/robocup-2027-qualification.md). Size 3: B-Human's K1 ball
+# (ballSpecification.cfg), 58-61 cm around. Size 4: 63.5-66 cm around (r 0.103),
+# 350-390 g.
+BALL_SIZES = {1: (0.077, 0.2), 3: (0.095, 0.3), 4: (0.103, 0.37)}
+# K1_BALL_SIZE=3 (or 4) selects the ball for a whole process: training, play
+# and the checks read these constants at import.
+BALL_SIZE = int(os.environ.get("K1_BALL_SIZE", "1"))
+if BALL_SIZE not in BALL_SIZES:
+    raise ValueError(f"K1_BALL_SIZE must be one of {sorted(BALL_SIZES)}, got {BALL_SIZE}")
+BALL_RADIUS, BALL_MASS = BALL_SIZES[BALL_SIZE]
 # Sliding, torsional (m) and rolling (m) friction. condim 6 turns on the
 # rolling friction; without it a sphere on a plane rolls for ever. Rolling
 # 0.003 m is a resistance of 0.003 / 0.077 = 4% of the weight: a ball kicked

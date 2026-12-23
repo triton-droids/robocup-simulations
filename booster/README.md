@@ -277,6 +277,47 @@ PYTHONPATH=booster mjlab/.venv/bin/python -m k1_mjlab.scripts.train \
 paper's suc@0.5 / suc@1.0) and how closely the ball's direction follows the
 aim (aim slope). Give the ball time to roll, e.g. `--walk-seconds 5`.
 
+### Kick for matches: randomized robot, league ball (`Booster-K1-Kick-Match`)
+
+The aimed kick, trained further for the real robot and the real ball. It starts from
+`policies/k1_kick_aim.pt`, whose actor and critic it loads, on that policy's clip.
+`K1_KICK_INIT` overrides the start. On top of the aimed kick it changes:
+
+- The aim range: ±30° (the aimed kick used ±15°).
+- The shooting rewards: at full weight from the start, with no ramp.
+- The ball: randomized as in walk, stop, kick (`ball_dr`).
+- The robot: randomized by `add_robot_dr` in `k1_mjlab/env_cfg.py`; the constants are there.
+  - Actuator delay of 0–20 ms.
+  - Joint friction that brackets the per-joint values fitted on the gantry chirp (the MJCF has none).
+  - PD gains ×0.9–1.1.
+  - Foot-floor friction of 0.5–1.2. The feet get contact priority so that this value is used.
+  - Trunk mass ×0.9–1.15, and the trunk's centre of mass moved by up to 2–3 cm.
+  - Encoder bias of ±0.01 rad.
+  - Small pushes every 2–4 s.
+
+The ball size is set by `K1_BALL_SIZE`: 1 (default), 3 or 4. The league plays with size 3,
+so train this task with `K1_BALL_SIZE=3`. Set it again for every later command that touches
+the ball, such as `check_kick` and `kick_table`.
+
+A run is 3000 iterations. To run it on Antioch, follow the setup in the Antioch section below:
+
+```bash
+antioch session new --idle-timeout 2h
+antioch service exec --no-tty -- bash -c 'cd /workspace/project && export PYTHONPATH=/workspace/project/booster \
+    && export K1_BALL_SIZE=3 && mkdir -p runs && $MJLAB_PYTHON -u -m k1_mjlab.scripts.train Booster-K1-Kick-Match \
+    --env.scene.num-envs 4096 --agent.logger tensorboard --agent.run-name match_v1 2>&1 | tee runs/train_match_v1.log'
+antioch service cp sim:/workspace/project/logs/rsl_rl/k1_kick_match/<run> runs/antioch/k1_kick_match/<run>
+```
+
+Check the result on the size 3 ball, with the run's last `model_*.pt`. A training
+checkpoint doesn't name its clip, so pass the clip with `K1_KICK_CLIP`. Without it,
+`check_kick` plays the wrong reference motion.
+
+```bash
+K1_BALL_SIZE=3 K1_KICK_CLIP=kick_R_p000_t01_swing15 PYTHONPATH=booster mjlab/.venv/bin/python -m k1_mjlab.scripts.check_kick \
+    --checkpoint runs/antioch/k1_kick_match/<run>/model_<last>.pt --walk-seconds 5
+```
+
 ### Kick, from walking: walk, stop, kick
 
 Each episode walks 1-4 s at one velocity command (vx, vy, wz), stops

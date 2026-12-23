@@ -25,6 +25,11 @@ What must hold, and why:
   paper's (times the group scale 0.5); the predicted miss follows the
   ball's straight, slowing path; KickAimPPO starts from k1_kick.pt's
   actor and critic and trains what KickPPO trains.
+- Match kick: robot_dr draws joint friction, foot friction (feet win the
+  contact, so it takes effect), trunk mass, PD gains and actuator delay in
+  their ranges, and aim_range widens the aim; without robot_dr the robot is
+  nominal. KickMatchPPO starts from k1_kick_aim.pt. K1_BALL_SIZE picks the
+  ball (size 1 by default) and rejects other sizes.
 - Stance gate: the re-step command follows its schedule; a robot standing
   in its default pose is within tolerance of the clip's first stance; a
   failed check re-steps (0.4 m/s, kick postponed) instead of kicking, and
@@ -33,7 +38,10 @@ What must hold, and why:
 
 from __future__ import annotations
 
+import math
 import os
+import subprocess
+import sys
 import unittest
 from unittest import mock
 
@@ -48,6 +56,10 @@ from k1_mjlab.critic_only import CRITIC_CHECKPOINT
 from k1_mjlab.env_cfg import (
     BALL_MASS_SCALE,
     BALL_ROLLING_FRICTION_SCALE,
+    DELAY_STEPS,
+    FOOT_FRICTION,
+    JOINT_FRICTION,
+    TRUNK_MASS_SCALE,
     VX_RANGE,
     VY_RANGE,
     WZ_RANGE,
@@ -65,12 +77,15 @@ from k1_mjlab.kick_train import (
     KICK_CHECKPOINT,
     KICK_V1_CHECKPOINT,
     KICK_WALK_STD,
+    MATCH_CHECKPOINT,
     KickAimPPO,
+    KickMatchPPO,
     KickPPO,
     KickWalkPPO,
     actor_std_parameters,
 )
 from k1_mjlab.rl_cfg import ACTION_STD, HIDDEN, KICK_OBS_GROUPS
+from k1_mjlab.robot import FOOT_GEOMS
 
 
 def make_env(num_envs=8, start_frames=None, **kwargs):
@@ -477,6 +492,94 @@ class ShootingTest(unittest.TestCase):
             self.assertEqual(in_optimizer, expected | {id(p) for p in critic.parameters()})
         finally:
             env.close()
+
+
+class MatchTest(unittest.TestCase):
+    def test_robot_randomization_in_range(self):
+        import re
+
+        env = make_env(num_envs=16, robot_dr=True, aim_range=math.radians(30.0))
+        try:
+            m = env.sim.mj_model
+            feet = [m.geom(f"robot/{g}").id for g in FOOT_GEOMS]
+            trunk = m.body("robot/trunk").id
+            mass0 = float(m.body_mass[trunk])
+            self.assertEqual([int(m.geom_priority[g]) for g in feet], [1, 1])
+            for actuator in env.scene["robot"].actuators:
+                self.assertEqual((actuator.cfg.delay_min_lag, actuator.cfg.delay_max_lag), DELAY_STEPS)
+            mass = env.sim.model.body_mass[:, trunk] / mass0
+            self.assertTrue(((mass >= TRUNK_MASS_SCALE[0] - 1e-4) & (mass <= TRUNK_MASS_SCALE[1] + 1e-4)).all())
+            self.assertGreater(mass.std().item(), 0.0)
+            draws = []
+            for _ in range(2):
+                env.reset()
+                friction = env.sim.model.dof_frictionloss
+                for j in range(m.njnt):
+                    name = m.joint(j).name.removeprefix("robot/")
+                    ranges = [r for p, r in JOINT_FRICTION.items() if re.fullmatch(p, name)]
+                    if not ranges:
+                        continue
+                    self.assertEqual(len(ranges), 1, name)
+                    lo, hi = ranges[0]
+                    f = friction[:, m.jnt_dofadr[j]]
+                    self.assertTrue(((f >= lo - 1e-5) & (f <= hi + 1e-5)).all(), name)
+                mu = env.sim.model.geom_friction[:, feet, 0]
+                self.assertTrue(torch.equal(mu[:, 0], mu[:, 1]))  # both feet, one floor
+                self.assertTrue(((mu >= FOOT_FRICTION[0] - 1e-5) & (mu <= FOOT_FRICTION[1] + 1e-5)).all())
+                draws.append(friction.clone())
+            self.assertFalse(torch.equal(draws[0], draws[1]))  # redrawn per episode
+            covered = [m.joint(j).name for j in range(m.njnt)
+                       if any(re.fullmatch(p, m.joint(j).name.removeprefix("robot/")) for p in JOINT_FRICTION)]
+            self.assertEqual(len(covered), 22)  # every joint but the ball's and the root
+            aim = env.command_manager.get_term("task").aim_angle
+            self.assertTrue((aim.abs() <= math.radians(30.0) + 1e-6).all())
+        finally:
+            env.close()
+
+    def test_nominal_robot_without_robot_dr(self):
+        env = make_env(num_envs=2)
+        try:
+            m = env.sim.mj_model
+            self.assertEqual([int(m.geom_priority[m.geom(f"robot/{g}").id]) for g in FOOT_GEOMS], [0, 0])
+            self.assertEqual(float(env.sim.model.dof_frictionloss.abs().max()), 0.0)
+            for actuator in env.scene["robot"].actuators:
+                self.assertEqual((actuator.cfg.delay_min_lag, actuator.cfg.delay_max_lag), (0, 0))
+        finally:
+            env.close()
+
+    def test_kick_match_starts_from_k1_kick_aim(self):
+        env = RslRlVecEnvWrapper(make_env(num_envs=2))
+        try:
+            obs = env.get_observations()
+            dist = {"class_name": "GaussianDistribution", "init_std": ACTION_STD, "std_type": "scalar"}
+            actor = GatedMLPModel(obs, KICK_OBS_GROUPS, "actor", 20, hidden_dims=HIDDEN, activation="elu",
+                                  obs_normalization=False, distribution_cfg=dist)
+            critic = GatedMLPModel(obs, KICK_OBS_GROUPS, "critic", 1, hidden_dims=HIDDEN, activation="elu",
+                                   obs_normalization=True)
+            with mock.patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("K1_KICK_INIT", None)
+                KickMatchPPO(actor, critic, storage=None, learning_rate=1e-3)
+            saved = torch.load(MATCH_CHECKPOINT, map_location="cpu", weights_only=False)
+            for key, value in saved["actor_state_dict"].items():
+                self.assertTrue(torch.equal(actor.state_dict()[key], value), key)
+            for key, value in saved["critic_state_dict"].items():
+                self.assertTrue(torch.equal(critic.state_dict()[key], value), key)
+        finally:
+            env.close()
+
+    def test_ball_size_from_environment(self):
+        code = "from k1_mjlab.ball import BALL_RADIUS, BALL_MASS; print(BALL_RADIUS, BALL_MASS)"
+        env = dict(os.environ)
+        for size, expected in ((None, "0.077 0.2"), ("3", "0.095 0.3"), ("4", "0.103 0.37")):
+            env.pop("K1_BALL_SIZE", None)
+            if size:
+                env["K1_BALL_SIZE"] = size
+            out = subprocess.run([sys.executable, "-c", code], check=False, env=env, capture_output=True, text=True)
+            self.assertEqual(out.stdout.strip(), expected, out.stderr[-500:])
+        env["K1_BALL_SIZE"] = "2"
+        out = subprocess.run([sys.executable, "-c", code], check=False, env=env, capture_output=True, text=True)
+        self.assertNotEqual(out.returncode, 0)
+        self.assertIn("ValueError", out.stderr)
 
 
 class StanceGateTest(unittest.TestCase):
