@@ -160,6 +160,78 @@ class DeploySafetyTest(unittest.TestCase):
         call = self.ctl.rclpy.spin_until_future_complete.call_args
         self.assertGreater(call.kwargs["timeout_sec"], 0)
 
+    # --- the head and the ball chase -------------------------------------------
+
+    def test_stack_messages_reach_the_controller(self):
+        import numpy as np
+
+        portal = self.portal()
+
+        class Shared:
+            def __init__(self, *names):
+                self.dtype = np.dtype([(n, float) for n in names])
+                self.data = np.zeros((1,), dtype=self.dtype)
+
+            def write(self, data):
+                self.data = data.copy()
+
+            def read(self):
+                return self.data
+
+        portal.synced_gaze = Shared("yaw", "pitch", "time")
+        portal.synced_action_vel = Shared("vx", "vy", "wz", "time")
+        c = self.controller(portal)
+        self.assertIsNone(c.gaze_target())
+        self.assertIsNone(c.action_velocity())
+        gaze = dict(MODE_ANGLES=1, gaze_pitch_rad=0.2)
+        portal._gaze_handler(NS(mode=1, gaze_yaw_rad=0.4, **gaze))
+        portal._gaze_handler(NS(mode=1, gaze_yaw_rad=float("nan"), **gaze))
+        portal._gaze_handler(NS(mode=2, gaze_yaw_rad=9.0, **gaze))
+        self.assertEqual(c.gaze_target()[:2], (0.4, 0.2))
+        portal._action_handler(NS(velocity_valid=True, vx=0.1, vy=0.0, wz=-0.2))
+        self.assertEqual(c.action_velocity()[:3], (0.1, 0.0, -0.2))
+        self.assertLess(c.action_velocity()[3], 0.5)
+        for bad in (dict(velocity_valid=False, vx=0.1), dict(velocity_valid=True, vx=float("inf"))):
+            portal._action_handler(NS(vy=0.0, wz=0.0, **bad))
+            self.assertEqual(c.action_velocity()[:3], (0.0, 0.0, 0.0))
+
+    def test_chase_starts_on_request_and_always_yields(self):
+        chase = importlib.import_module("tasks.bhuman.bhuman_chase")
+        p = chase.BHumanChasePolicy.__new__(chase.BHumanChasePolicy)
+        p.cfg = chase.BHumanChasePolicyCfg(checkpoint_path="")
+        p.chasing, p.chase_cmd = False, [0.0, 0.0, 0.0]
+        stick, action, presses = NS(lin_vel_x=0.0, lin_vel_y=0.0, ang_vel_yaw=0.0), [None], []
+        p.controller = NS(
+            vel_command=stick, action_velocity=lambda: action[0],
+            kick_requested=lambda: bool(presses and presses.pop()),
+            cfg=NS(policy_dt=0.02, booster=NS(remote_max_vx=0.15, remote_max_vy=1.0, remote_max_vyaw=1.0)))
+
+        def run(n=100):
+            for _ in range(n):
+                cmd = p._command()
+            return cmd
+
+        zero = (0.0, 0.0, 0.0)
+        action[0] = (1.0, 0.0, 2.0, 0.1)
+        self.assertEqual(run(), zero)  # off until asked
+        presses.append(1)
+        first = p._command()
+        self.assertLess(first[0], 0.01)  # a ramp, not a jump
+        for got, want in zip(run(), (0.15, 0.0, 0.4)):  # --max-speed and chase_max both hold
+            self.assertAlmostEqual(got, want)
+        action[0] = (1.0, 0.0, 2.0, 0.6)  # stale
+        self.assertEqual(p._command(), zero)
+        action[0] = (0.1, 0.0, 0.0, 0.1)
+        self.assertGreater(run()[0], 0.09)
+        stick.lin_vel_x = -0.1  # the remote takes over, and chasing stays off after it
+        self.assertEqual(p._command(), (-0.1, 0.0, 0.0))
+        stick.lin_vel_x = 0.0
+        self.assertEqual(run(), zero)
+        presses.append(1)
+        self.assertGreater(run()[0], 0.09)
+        presses.append(1)
+        self.assertEqual(p._command(), zero)
+
     # --- the remote ------------------------------------------------------------
 
     def test_unplugged_joystick_stops_motion(self):
