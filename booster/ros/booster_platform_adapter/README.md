@@ -182,6 +182,7 @@ ros2 launch launch/run.launch.py profile:=booster_k1_first_boot \
 | `use_soccer_mode` | `false` | both | Request `RobotMode::kSoccer` instead of `kWalking` |
 | `estop_mode` | `kDamping` | both | Booster mode requested on `/safety/estop=True` (`kDamping` or `kPrepare`) |
 | `require_estop_mode` | `auto` | both | Fail-closed before first `/safety/estop` (`auto` = `true` when `dry_run:=false`) |
+| `verify_mode` | `auto` | node parameter | Read the robot's own mode from `booster_rpc_service` twice a second (`auto` = `true` when `dry_run:=false`). Unreadable for 3 s, or Custom without `head_only`: `ready_for_commands` is false. Needs `booster_interface` |
 | `localhost_only` | `0` | `booster_robot` | `0` enables cross-board DDS discovery; `1` confines to localhost |
 | `enable_safety` | `true` | `booster_robot` | Start `humanoid_safety` supervisor (`config/safety_booster.yaml`) |
 | `enable_gaze_tracking` | `false` | `booster_robot` | Start `humanoid_vision/gaze_tracker_node` |

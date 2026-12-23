@@ -41,6 +41,7 @@ from typing import Any, Callable, Mapping, Optional
 
 import rclpy
 from rclpy.callback_groups import MutuallyExclusiveCallbackGroup
+from rclpy.clock import Clock, ClockType
 from rclpy.executors import ExternalShutdownException, SingleThreadedExecutor
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
@@ -59,6 +60,7 @@ from booster_sdk_client.caps import load_caps, resolve_caps_path as _resolve_cap
 from booster_sdk_client.sdk_protocol import (
     FallDownStateCode,
     GetUpVersion,
+    LocoApiId,
     RobotMode,
     TOPIC_BATTERY_STATE,
     TOPIC_FALL_DOWN,
@@ -77,6 +79,12 @@ _VALID_MODELS = ('booster_k1', 'booster_t1')
 _VALID_BACKENDS = ('auto', 'stub', 'python_sdk', 'ros2_rpc', 'mujoco')
 _VALID_TRI_MODES = ('auto', 'true', 'false')
 _VALID_ESTOP_MODES = ('kDamping', 'kPrepare')
+
+_STEADY_CLOCK = Clock(clock_type=ClockType.STEADY_TIME)
+_MODE_STALE_NS = 3_000_000_000  # without an answer for this long the robot's mode is unknown
+_MODE_CHANGE_NS = 1_500_000_000  # how long the robot may take to carry out a ChangeMode
+_MODE_UNREADABLE = 'robot_mode_unreadable'
+_MODE_CUSTOM = 'robot_mode_not_ours'  # Custom: another program drives the joints
 
 _KICK_TYPE_NAMES = {
     HighLevelAction.KICK_NONE: 'none',
@@ -525,6 +533,9 @@ class BoosterAdapterNode(Node):
         self.declare_parameter('publish_walk_status', True)
         self.declare_parameter('walk_status_topic', '/walk/status')
         self.declare_parameter('command_timeout_s', 0.30)
+        # Read the robot's own mode (GetStatus) instead of trusting the last request: the remote
+        # and booster_deploy change it too. auto: whenever dry_run is false.
+        self.declare_parameter('verify_mode', 'auto')
         self.declare_parameter('status_rate_hz', 10.0)
         self.declare_parameter('mirror_imu_raw', True)
         # Native /odom arrives at ~450 Hz and every Python TF listener pays per message.
@@ -603,6 +614,13 @@ class BoosterAdapterNode(Node):
             req_estop_mode == 'true'
         )
 
+        verify_mode = str(self.get_parameter('verify_mode').value).strip().lower()
+        if verify_mode not in _VALID_TRI_MODES:
+            raise ValueError(f'verify_mode must be one of {_VALID_TRI_MODES}, got {verify_mode!r}')
+        self._verify_mode = (not self.dry_run and sdk is None) if verify_mode == 'auto' else (
+            verify_mode == 'true'
+        )
+
         async_mode = str(self.get_parameter('async_sdk_dispatch').value).strip().lower()
         if async_mode not in _VALID_TRI_MODES:
             raise ValueError(
@@ -645,6 +663,12 @@ class BoosterAdapterNode(Node):
         self._kick_active_since_ns: Optional[int] = None
         self._kicks_completed: int = 0
         self._last_sent_booster_mode: Optional[str] = None
+        self._mode_sent_ns: Optional[int] = None  # when the last ChangeMode was queued or ran
+        self._seen_mode: Optional[RobotMode] = None  # the robot's own answer
+        self._seen_mode_ns: Optional[int] = None  # when it was asked for
+        self._mode_client: Any = None
+        self._mode_future: Any = None
+        self._mode_asked_ns = 0
         self._actions_received = 0
         self._actions_expired = 0
         self._shutdown_done = False
@@ -789,7 +813,8 @@ class BoosterAdapterNode(Node):
                 callback_group=_PolledGroup() if polled else None,
             )
             if polled:
-                self._odom_tf_timer = self.create_timer(1.0 / odom_tf_rate_hz, self._poll_native_odom)
+                self._odom_tf_timer = self.create_timer(
+                    1.0 / odom_tf_rate_hz, self._poll_native_odom, clock=_STEADY_CLOCK)
         self._rt_joint_sub = self._create_guarded_relay_sub(
             JointState, in_joints, (out_joints,), self._on_rt_joint_states, qos_profile_sensor_data
         )
@@ -832,7 +857,10 @@ class BoosterAdapterNode(Node):
             self._publish_merged_static_tfs(initial_static_tfs)
 
         rate_hz = max(1.0, float(self.get_parameter('status_rate_hz').value))
-        self._timer = self.create_timer(1.0 / rate_hz, self._on_timer)
+        # Steady timers: a system clock set back would hold ROS-time ones, and the watchdog, still.
+        self._timer = self.create_timer(1.0 / rate_hz, self._on_timer, clock=_STEADY_CLOCK)
+        if self._verify_mode:
+            self._mode_timer = self.create_timer(0.5, self._poll_robot_mode, clock=_STEADY_CLOCK)
 
         loco_caps = self.caps.get('locomotion') or {}
         self.get_logger().info(
@@ -1021,6 +1049,105 @@ class BoosterAdapterNode(Node):
             return True
         return False
 
+    @staticmethod
+    def _mono_ns() -> int:
+        """For ages and timeouts: the system clock jumps when it is synchronised."""
+        return time.monotonic_ns()
+
+    # ------------------------------------------------------- the robot's own mode
+    def _poll_robot_mode(self) -> None:
+        """Ask the robot for its mode, never waiting for the answer."""
+        now_ns = self._mono_ns()
+        if self.sdk_backend_name == 'mujoco':
+            self._on_robot_mode(self.sdk.get_mode(), now_ns)
+            return
+        if self._mode_client is None:
+            try:
+                srv = importlib.import_module('booster_interface.srv').RpcService
+            except (ImportError, AttributeError):
+                self.get_logger().error(
+                    'booster_interface is missing: the robot mode cannot be read',
+                    throttle_duration_sec=10.0)
+                return
+            self._mode_client = self.create_client(srv, 'booster_rpc_service')
+        if self._mode_future is not None:
+            if not self._mode_future.done() and now_ns - self._mode_asked_ns < 1_000_000_000:
+                return
+            if not self._mode_future.done():
+                self._mode_client.remove_pending_request(self._mode_future)
+            self._mode_future = None
+        if not self._mode_client.service_is_ready():
+            return
+        msg_cls = importlib.import_module('booster_interface.msg').BoosterApiReqMsg
+        request = self._mode_client.srv_type.Request()
+        request.msg = msg_cls()
+        request.msg.api_id = int(LocoApiId.kGetStatus)
+        self._mode_asked_ns = now_ns
+        self._mode_future = self._mode_client.call_async(request)
+        self._mode_future.add_done_callback(lambda f, t=now_ns: self._on_mode_answer(f, t))
+
+    def _on_mode_answer(self, future: Any, asked_ns: int) -> None:
+        try:
+            msg = future.result().msg
+            if int(msg.status) != 0:
+                return
+            mode = RobotMode(int(json.loads(msg.body)['current_mode']))
+        except Exception as exc:  # no answer counts as no news: _check_robot_mode times it out
+            self.get_logger().warn(f'Unreadable robot mode: {exc}', throttle_duration_sec=10.0)
+            return
+        self._on_robot_mode(mode, asked_ns)
+
+    def _on_robot_mode(self, mode: Optional[RobotMode], asked_ns: int) -> None:
+        if mode is not None:
+            self._seen_mode, self._seen_mode_ns = mode, asked_ns
+
+    def _check_robot_mode(self, now_ns: int) -> None:
+        """Correct the tracked state with the robot's own mode; unreadable means not ready."""
+        if not self._verify_mode:
+            return
+        if self._fault_reason in (_MODE_UNREADABLE, _MODE_CUSTOM):
+            self._fault_reason = ''
+        tracked = (
+            PlatformStatus.STATE_UNKNOWN,
+            PlatformStatus.STATE_DAMPING,
+            PlatformStatus.STATE_PREPARE,
+            PlatformStatus.STATE_STAND,
+            PlatformStatus.STATE_WALK,
+            PlatformStatus.STATE_KICK,
+        )
+        if self._seen_mode_ns is None or now_ns - self._seen_mode_ns > _MODE_STALE_NS:
+            if self._state in tracked:
+                self._state = PlatformStatus.STATE_UNKNOWN
+            self._fault_reason = self._fault_reason or _MODE_UNREADABLE
+            return
+        with self._mode_cache_lock:
+            sent, sent_ns = self._last_sent_booster_mode, self._mode_sent_ns
+        # An answer from before the last request, or while the robot carries it out, is no news.
+        if sent_ns is not None and self._seen_mode_ns < sent_ns + _MODE_CHANGE_NS:
+            return
+        seen = self._seen_mode
+        if sent is not None and sent != seen.name:
+            # Someone else changed it: an e-stop must not skip its ChangeMode as already sent.
+            self._clear_mode_cache()
+        if self._state not in tracked:
+            return
+        if seen == RobotMode.kDamping:
+            self._state = PlatformStatus.STATE_DAMPING
+        elif seen == RobotMode.kPrepare:
+            self._state = PlatformStatus.STATE_PREPARE
+        elif seen in (RobotMode.kWalking, RobotMode.kSoccer) or (
+            seen == RobotMode.kCustom and self.head_only  # booster_deploy walks it
+        ):
+            if self._state in (
+                PlatformStatus.STATE_UNKNOWN,
+                PlatformStatus.STATE_DAMPING,
+                PlatformStatus.STATE_PREPARE,
+            ):
+                self._state = PlatformStatus.STATE_STAND
+        else:
+            self._state = PlatformStatus.STATE_UNKNOWN
+            self._fault_reason = self._fault_reason or _MODE_CUSTOM
+
     def _clear_mode_cache(self) -> None:
         with self._mode_cache_lock:
             self._last_sent_booster_mode = None
@@ -1037,6 +1164,7 @@ class BoosterAdapterNode(Node):
             else:
                 with self._mode_cache_lock:
                     self._last_sent_booster_mode = booster_mode
+                    self._mode_sent_ns = self._mono_ns()
             return res
 
         return _run
@@ -1048,6 +1176,8 @@ class BoosterAdapterNode(Node):
                 if booster_mode == self._last_sent_booster_mode:
                     return False
                 self._last_sent_booster_mode = booster_mode
+        with self._mode_cache_lock:
+            self._mode_sent_ns = self._mono_ns()
         # Identical requests still waiting in the async queue are coalesced (see dispatch_discrete).
         return self._dispatcher.dispatch_discrete(
             self._make_change_mode_task(booster_mode), tag=('ChangeMode', booster_mode)
@@ -1062,6 +1192,7 @@ class BoosterAdapterNode(Node):
         with self._mode_cache_lock:
             if self._last_sent_booster_mode != target_mode:
                 self._last_sent_booster_mode = target_mode
+                self._mode_sent_ns = self._mono_ns()
                 mode_task = self._make_change_mode_task(target_mode)
         self._dispatcher.preempt_safe_stop(stop_kick=was_kicking, mode_task=mode_task)
         self.get_logger().warn(
@@ -1087,7 +1218,8 @@ class BoosterAdapterNode(Node):
                 self._fault_reason = ''
             if self._state == PlatformStatus.STATE_ESTOP:
                 with self._mode_cache_lock:
-                    last_mode = self._last_sent_booster_mode
+                    # head_only blocked the e-stop's ChangeMode: the robot's mode did not change.
+                    last_mode = None if self.head_only else self._last_sent_booster_mode
                 if last_mode == 'kDamping':
                     self._state = PlatformStatus.STATE_DAMPING
                 elif last_mode == 'kPrepare':
@@ -1197,11 +1329,12 @@ class BoosterAdapterNode(Node):
         now_ns = self.get_clock().now().nanoseconds
         if self._is_estopped():
             return
-        self._last_direct_gaze_rx_ns = now_ns
+        self._last_direct_gaze_rx_ns = self._mono_ns()
         self._dispatch_gaze(msg, now_ns)
 
     def _on_action(self, msg: HighLevelAction) -> None:
-        now_ns = self.get_clock().now().nanoseconds
+        now_ns = self.get_clock().now().nanoseconds  # valid_until is in ROS time
+        mono_ns = self._mono_ns()
         self._actions_received += 1
 
         # DAMPING / DISABLE are always permitted even if valid_until expired.
@@ -1279,8 +1412,8 @@ class BoosterAdapterNode(Node):
                     self._kick_active_since_ns = None
                     self._kicks_completed += 1
                     self._dispatcher.dispatch_discrete(self.sdk.stop_visual_kick)
-                    self._last_vel_rx_ns = now_ns
-                    self._vel_deadline_ns = effective_deadline_ns(
+                    self._last_vel_rx_ns = mono_ns
+                    self._vel_deadline_ns = mono_ns - now_ns + effective_deadline_ns(
                         msg.valid_until.sec,
                         msg.valid_until.nanosec,
                         now_ns,
@@ -1290,8 +1423,8 @@ class BoosterAdapterNode(Node):
                     self._state = PlatformStatus.STATE_WALK
                     self._dispatcher.dispatch_move(vx, vy, wz)
             else:
-                self._last_vel_rx_ns = now_ns
-                self._vel_deadline_ns = effective_deadline_ns(
+                self._last_vel_rx_ns = mono_ns
+                self._vel_deadline_ns = mono_ns - now_ns + effective_deadline_ns(
                     msg.valid_until.sec,
                     msg.valid_until.nanosec,
                     now_ns,
@@ -1307,7 +1440,7 @@ class BoosterAdapterNode(Node):
         if msg.gaze_valid:
             direct_fresh = (
                 self._last_direct_gaze_rx_ns is not None
-                and (now_ns - self._last_direct_gaze_rx_ns) * 1e-9 <= self._gaze_dedup_window_s
+                and (mono_ns - self._last_direct_gaze_rx_ns) * 1e-9 <= self._gaze_dedup_window_s
             )
             if not direct_fresh:
                 self._dispatch_gaze(msg.gaze, now_ns)
@@ -1315,7 +1448,7 @@ class BoosterAdapterNode(Node):
         if is_kick:
             self._velocity_active = False
             self._vel_deadline_ns = None
-            self._kick_active_since_ns = now_ns
+            self._kick_active_since_ns = mono_ns
             self._state = PlatformStatus.STATE_KICK
             k_type = _KICK_TYPE_NAMES[msg.kick_type]
             k_foot = _FOOT_NAMES.get(msg.kick_foot, 'auto')
@@ -1351,7 +1484,7 @@ class BoosterAdapterNode(Node):
             self._imu_raw_pub.publish(out)
 
     def _on_rt_imu(self, msg: Imu) -> None:
-        self._last_rt_imu_rx_ns = self.get_clock().now().nanoseconds
+        self._last_rt_imu_rx_ns = self._mono_ns()
         self._publish_imu(msg)
 
     def _on_native_odom_bytes(self, data: bytes) -> None:
@@ -1371,7 +1504,7 @@ class BoosterAdapterNode(Node):
         if self._native_imu_passthrough:
             return
         now = self.get_clock().now()
-        now_ns = now.nanoseconds
+        now_ns = self._mono_ns()
         if self._last_rt_imu_rx_ns is not None and (now_ns - self._last_rt_imu_rx_ns) * 1e-9 < 0.5:
             return
         imu_state = getattr(msg, 'imu_state', None)
@@ -1405,7 +1538,7 @@ class BoosterAdapterNode(Node):
         if not self._publish_odom_tf:
             return
         now = self.get_clock().now()
-        now_ns = now.nanoseconds
+        now_ns = self._mono_ns()
         if (
             self._last_tf_odom_to_base_ns is not None
             and (now_ns - self._last_tf_odom_to_base_ns) * 1e-9 < 1.0
@@ -1466,7 +1599,7 @@ class BoosterAdapterNode(Node):
         if not msg.transforms:
             return msg
         out = TFMessage()
-        now_ns = self.get_clock().now().nanoseconds if track_odom else 0
+        now_ns = self._mono_ns() if track_odom else 0
         for tf in msg.transforms:
             new_parent = _normalize_frame(tf.header.frame_id, self._trunk_frame, self.base_frame)
             new_child = _normalize_frame(tf.child_frame_id, self._trunk_frame, self.base_frame)
@@ -1531,7 +1664,7 @@ class BoosterAdapterNode(Node):
     # -------------------------------------------------------- watchdog & status
     def _on_timer(self) -> None:
         now = self.get_clock().now()
-        now_ns = now.nanoseconds
+        now_ns = self._mono_ns()
         self._estop_active = self._is_estopped()
 
         # Velocity command watchdog: trigger on either receive timeout or capped valid_until.
@@ -1559,6 +1692,7 @@ class BoosterAdapterNode(Node):
                     PlatformStatus.STATE_ESTOP if self._estop_active else PlatformStatus.STATE_STAND
                 )
 
+        self._check_robot_mode(now_ns)
         if self._estop_active:
             self._state = PlatformStatus.STATE_ESTOP
 

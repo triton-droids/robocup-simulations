@@ -4,8 +4,10 @@ from __future__ import annotations
 import os
 import signal
 import subprocess
+import sys
 import time
 from pathlib import Path
+from unittest import mock
 
 import pytest
 
@@ -899,6 +901,8 @@ def test_head_only_reaches_the_sdk_with_rotate_head_only():
             action(mode_request=getattr(HighLevelAction, f'MODE_{mode}'))
         adapter._on_estop(Bool(data=True))
         adapter._on_gaze(gaze)  # gated by the e-stop
+        adapter._on_estop(Bool(data=False))  # its ChangeMode was blocked: the robot still stands
+        assert adapter._state == PlatformStatus.STATE_STAND
         adapter.destroy_node()
         assert [c.api for c in stub.calls] == ['RotateHead']
     finally:
@@ -956,6 +960,165 @@ def test_native_odom_tf_rate(rate, low, high):
         assert behind[len(behind) // 2] <= 5  # messages of 2 ms
         executor.shutdown()
         source.destroy_node()
+        adapter.destroy_node()
+    finally:
+        rclpy.shutdown()
+
+
+def _verifying_adapter(*params):
+    import rclpy
+    from booster_platform_adapter.adapter_node import BoosterAdapterNode
+    from booster_sdk_client.sdk_stub import BoosterSdkStub
+    from std_msgs.msg import Bool
+
+    args = ['--ros-args', '-p', 'dry_run:=false', '-p', 'verify_mode:="true"', '-p', 'gaze_point_tf:=false']
+    for param in params:
+        args += ['-p', param]
+    rclpy.init(args=args)
+    stub = BoosterSdkStub()
+    adapter = BoosterAdapterNode(sdk=stub)
+    adapter._mode_timer.cancel()  # the tests answer for the robot
+    adapter._on_estop(Bool(data=False))
+    clock = [time.monotonic_ns()]
+    adapter._mono_ns = lambda: clock[0]
+    sent = []
+    adapter._status_pub.publish = sent.append
+
+    def status(mode=None, later_s=2.0):
+        """The status after the robot reported this mode, later_s after the last call."""
+        clock[0] += int(later_s * 1e9)
+        if mode is not None:
+            adapter._on_robot_mode(mode, clock[0])
+        adapter._on_timer()
+        return sent[-1]
+
+    return adapter, stub, status
+
+
+def test_adapter_reports_the_mode_the_robot_is_really_in():
+    import rclpy
+    from booster_sdk_client.sdk_protocol import RobotMode
+    from platform_interfaces.msg import HighLevelAction, PlatformStatus
+    from std_msgs.msg import Bool
+
+    adapter, stub, status = _verifying_adapter()
+    try:
+        first = status()
+        assert (first.state, first.ready_for_commands) == (PlatformStatus.STATE_UNKNOWN, False)
+        assert first.fault_reason == 'robot_mode_unreadable'
+        limp = status(RobotMode.kDamping)
+        assert (limp.state, limp.ready_for_commands, limp.fault_reason) == (
+            PlatformStatus.STATE_DAMPING, False, '')
+        assert status(RobotMode.kPrepare).state == PlatformStatus.STATE_PREPARE
+        assert status(RobotMode.kWalking).state == PlatformStatus.STATE_STAND
+        custom = status(RobotMode.kCustom)  # booster_deploy or someone else has the joints
+        assert (custom.state, custom.ready_for_commands) == (PlatformStatus.STATE_UNKNOWN, False)
+        assert custom.fault_reason == 'robot_mode_not_ours'
+
+        # An answer while the robot still changes does not undo the request; a later one does.
+        status(RobotMode.kPrepare)
+        adapter._on_action(HighLevelAction(mode_request=HighLevelAction.MODE_WALK))
+        assert status(RobotMode.kPrepare, later_s=0.5).state == PlatformStatus.STATE_WALK
+        assert status(RobotMode.kPrepare).state == PlatformStatus.STATE_PREPARE
+
+        # Silence: not ready again.
+        status(RobotMode.kWalking)
+        assert status(later_s=2.9).ready_for_commands
+        assert not status(later_s=0.2).ready_for_commands
+
+        # The remote brought a damped robot back up: the next e-stop has to damp it again.
+        adapter._on_action(HighLevelAction(mode_request=HighLevelAction.MODE_DAMPING))
+        status(RobotMode.kWalking)
+        before = [c.api for c in stub.calls].count('ChangeMode')
+        adapter._on_estop(Bool(data=True))
+        assert [c.api for c in stub.calls].count('ChangeMode') == before + 1
+        assert status(RobotMode.kDamping).state == PlatformStatus.STATE_ESTOP
+        adapter.destroy_node()
+    finally:
+        rclpy.shutdown()
+
+
+def test_head_only_adapter_lets_booster_deploy_walk_in_custom():
+    import rclpy
+    from booster_sdk_client.sdk_protocol import RobotMode
+    from platform_interfaces.msg import PlatformStatus
+
+    adapter, _, status = _verifying_adapter('head_only:=true')
+    try:
+        assert status(RobotMode.kDamping).state == PlatformStatus.STATE_DAMPING
+        walking = status(RobotMode.kCustom)
+        assert walking.state == PlatformStatus.STATE_STAND and walking.ready_for_commands
+        adapter.destroy_node()
+    finally:
+        rclpy.shutdown()
+
+
+def test_adapter_reads_the_mode_from_the_robots_service():
+    """The service booster_deploy uses, with stand-ins for Booster's messages."""
+    import json
+    from types import SimpleNamespace as NS
+
+    import rclpy
+    from booster_sdk_client.sdk_protocol import RobotMode
+
+    adapter, _, _ = _verifying_adapter()
+    try:
+        def answer(status=0, body='{"current_mode": 1}'):
+            adapter._seen_mode = None
+            adapter._on_mode_answer(NS(result=lambda: NS(msg=NS(status=status, body=body))), 5)
+            return adapter._seen_mode
+
+        assert answer() == RobotMode.kPrepare and adapter._seen_mode_ns == 5
+        for bad in (dict(status=1), dict(body=''), dict(body='{}'), dict(body=json.dumps({'current_mode': 99}))):
+            assert answer(**bad) is None, bad
+
+        asked = []
+        client = NS(srv_type=NS(Request=lambda: NS(msg=None)), service_is_ready=lambda: True,
+                    call_async=lambda r: asked.append(r) or NS(done=lambda: False, add_done_callback=lambda f: None),
+                    remove_pending_request=lambda f: asked.append('gave up'))
+        fake = NS(BoosterApiReqMsg=lambda: NS(api_id=0, body=''))
+        with mock.patch.dict(sys.modules, {'booster_interface': NS(msg=fake), 'booster_interface.msg': fake}):
+            adapter._mode_client = client
+            adapter._poll_robot_mode()
+            adapter._poll_robot_mode()  # one question at a time
+            assert [r.msg.api_id for r in asked] == [2018]
+            adapter._mode_asked_ns -= 1_100_000_000
+            adapter._poll_robot_mode()
+            assert asked[1] == 'gave up' and len(asked) == 3
+        adapter._mode_client = None
+        adapter.destroy_node()
+    finally:
+        rclpy.shutdown()
+
+
+def test_velocity_watchdog_ignores_system_clock_jumps():
+    import rclpy
+    from booster_platform_adapter.adapter_node import BoosterAdapterNode
+    from booster_sdk_client.sdk_stub import BoosterSdkStub
+    from platform_interfaces.msg import HighLevelAction
+    from rclpy.clock import ClockType
+    from rclpy.time import Time
+
+    rclpy.init(args=['--ros-args', '-p', 'gaze_point_tf:=false'])
+    try:
+        stub = BoosterSdkStub()
+        adapter = BoosterAdapterNode(sdk=stub)
+        assert adapter._timer.clock.clock_type == ClockType.STEADY_TIME
+        real, steady = adapter.get_clock(), time.monotonic_ns
+        for jump_s in (-3.0, 3.0):
+            until = real.now().nanoseconds + 250_000_000
+            action = HighLevelAction(velocity_valid=True, vx=0.2)
+            action.valid_until.sec, action.valid_until.nanosec = until // 10**9, until % 10**9
+            adapter._mono_ns = steady
+            adapter._on_action(action)
+            jumped = mock.Mock(now=lambda: Time(nanoseconds=real.now().nanoseconds + int(jump_s * 1e9),
+                                                clock_type=ClockType.ROS_TIME))
+            with mock.patch.object(adapter, 'get_clock', lambda: jumped):
+                adapter._on_timer()
+                assert adapter._velocity_active, 'fresh stays fresh'
+                adapter._mono_ns = lambda: steady() + 350_000_000
+                adapter._on_timer()
+                assert not adapter._velocity_active, 'stale stops'
         adapter.destroy_node()
     finally:
         rclpy.shutdown()
