@@ -206,6 +206,33 @@ class BKickTest(unittest.TestCase):
         self.assertFalse(env.command_manager.get_term("kick").dribble.any())
         env.close()
 
+    def test_control_touch(self):
+        """Receive: a touch that does not make a moving ball faster is a
+        control touch and the ball stays, so every counted kick of a moving
+        ball made it faster. Without it (Rolling) no touch is a control touch."""
+        from k1_mjlab.bkick import CONTROL_MARGIN, ROLLING_KICK_SPEED
+
+        actor = load_actor(KICK_CHECKPOINT)
+        for receive in (True, False):
+            env = make_env(48, rolling=True, receive=receive, record=True)
+            term = env.command_manager.get_term("kick")
+            obs, _ = env.reset()
+            with torch.inference_mode():
+                for _ in range(400):
+                    obs, rew, *_ = env.step(actor(obs["actor"]))
+                    self.assertTrue(torch.isfinite(rew).all())
+            env.close()
+            moving = [k for k in term.kicks if k["ball_speed_before"] > ROLLING_KICK_SPEED]
+            self.assertGreater(len(moving), 10)
+            slower = [k for k in moving if k["speed"] < k["ball_speed_before"] + CONTROL_MARGIN]
+            if receive:
+                self.assertGreater(term.control_total, 0)
+                self.assertEqual(len(slower), 0)
+                self.assertGreater(sum(k["control_touches"] > 0 for k in term.kicks), 0)
+            else:
+                self.assertEqual(term.control_total, 0)
+                self.assertGreater(len(slower), 0)
+
     def test_training_starts_from_a_run_of_ours(self):
         """$K1_BKICK_INIT takes a checkpoint saved by one of our runs: the next
         run's actor, critic and action noise are that checkpoint's, not

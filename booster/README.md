@@ -429,6 +429,7 @@ environment; the file's header lists what differs here.
 | `Booster-K1-BKick` | `policies/bhuman/K1_kick_inner.pth`, their trained kick | the last stage of their staged training |
 | `Booster-K1-BKick-Plus` | the same | the same, with our measured joint friction, our perception (ball sampled at 20-30 Hz, 0-100 ms late) and rolling balls from any side |
 | `Booster-K1-BKick-Rolling` | the same | Plus, and a third of the balls roll in toward the robot at 0.8-1.8 m/s from 1-2 m, to be kicked while moving |
+| `Booster-K1-BKick-Receive` | the same; meant to start from a run of ours | Rolling, and a touch that does not make a moving ball faster is a control touch, not the kick: the ball stays and is kicked next. In their environment any touch is the kick, so a pass that reaches the feet before the robot is ready counts as a kick in a random direction |
 | `Booster-K1-BKick-Dribble` | the same; meant to start from a run of ours (`K1_BKICK_INIT`) | Rolling, and 60 % of the requests are a dribble: keep the ball rolling in a direction at 0.3-1.0 m/s and stay with it. The rest are kicks, often of the ball just dribbled |
 | `Booster-K1-BKick-From-Walk` | `policies/bhuman/K1_walk_start_for_kick.pth`, their walk | their first stage; the stages between are not automated |
 
@@ -443,7 +444,8 @@ PYTHONPATH=booster mjlab/.venv/bin/python -m k1_mjlab.scripts.check_bkick --nois
 It prints falls and kicks per minute, the direction error of the kicks, the speed of strong kicks,
 the speed error of the others and the share of right-foot kicks; kicks of a ball that was rolling
 (over 0.3 m/s before the kick) are also scored on their own. `--plus` and `--rolling` score under
-those tasks' conditions.
+those tasks' conditions; `--receive` also prints the control touches per minute and the kicks that
+followed one.
 
 A dribble request uses the kick's inputs: the direction, the target speed input (now the ball speed
 to hold) and input 49 set to 1, which their kick never uses. So one network kicks and dribbles, and

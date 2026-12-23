@@ -29,6 +29,9 @@ With ``rolling`` (task Booster-K1-BKick-Rolling), plus and:
     enough to be kicked while they move (passes, a ball in play); their
     moving balls are mostly at rest by the time they are kicked. A ball that
     rolls ESCAPE_DISTANCE away unkicked is replaced.
+With ``receive`` (task Booster-K1-BKick-Receive), rolling and:
+  - a touch that only slows or deflects a moving ball is a control touch, not
+    the kick: the ball stays and is kicked next (bkick.py, "Control touch").
 With ``dribble`` (task Booster-K1-BKick-Dribble), rolling and:
   - DRIBBLE_PROBABILITY of the requests are a dribble: keep the ball rolling
     in a direction at 0.3-1.0 m/s and stay with it (bkick.py, "Dribble");
@@ -198,16 +201,17 @@ def add_bkick_dr(cfg: ManagerBasedRlEnvCfg, measured_friction: bool = False) -> 
 
 def make_bkick_env_cfg(play: bool = False, final: bool = True, dr: bool = True, noise: bool = True,
                        record: bool = False, plus: bool = False, rolling: bool = False,
-                       dribble: float | bool = False) -> ManagerBasedRlEnvCfg:
+                       dribble: float | bool = False, receive: bool = False) -> ManagerBasedRlEnvCfg:
     """final: the last stage of their staged training (tight direction reward,
     frequent ball resets and re-requests, inside-foot kicks), for training on
     from their trained kick; False: the first stage (K1_Ball.yaml as
     published), for training from their walk. play: one env, no randomization,
     no noise. plus: our friction, perception and ball motion; rolling: plus,
     and balls that roll in (module docstring). dribble: rolling, and this
-    share of the requests (True: DRIBBLE_PROBABILITY) are a dribble (bkick.py)."""
+    share of the requests (True: DRIBBLE_PROBABILITY) are a dribble (bkick.py).
+    receive: rolling, and a moving ball may be stopped before it is kicked."""
     dribble = DRIBBLE_PROBABILITY if dribble is True else float(dribble)
-    rolling = rolling or dribble > 0
+    rolling = rolling or dribble > 0 or receive
     plus = plus or rolling
     if play:
         dr = noise = False
@@ -229,7 +233,8 @@ def make_bkick_env_cfg(play: bool = False, final: bool = True, dr: bool = True, 
         ball_radius=BALL_RADIUS, stage=FINAL_STAGE if final else BKickStage(), noise=noise, record=record,
         perception_delay_ms=PERCEPTION_DELAY_MS if plus else None, perception_rate_hz=PERCEPTION_RATE_HZ,
         fix_ball_motion=plus, rolling_ball_probability=ROLLING_BALL_PROBABILITY if rolling else 0.0,
-        escape_distance=ESCAPE_DISTANCE if rolling else None, dribble_probability=dribble)}
+        escape_distance=ESCAPE_DISTANCE if rolling else None, dribble_probability=dribble,
+        control_touch=receive)}
     cfg.observations = {
         "actor": ObservationGroupCfg(terms={"bhuman": ObservationTermCfg(func=bkick_actor_obs)},
                                      concatenate_terms=True, enable_corruption=False),

@@ -19,6 +19,14 @@ What is here:
   bkick_reward, bkick_done, bkick_actor_obs, bkick_critic_obs
                  thin manager terms reading BKickCommand.
 
+Control touch (ours, off unless control_touch). In their environment any touch
+is the kick and the ball is replaced 0.4 s later, so a ball that rolls into
+the robot's feet before it is ready counts as a kick in a random direction,
+and stopping a pass before kicking it cannot be learned. With control_touch, a
+touch of a moving ball that does not make it faster (by CONTROL_MARGIN within
+CONTROL_STEPS) is not a kick: no kick reward or penalty, the ball stays, and
+the next touch is detected.
+
 Dribble (ours, off unless dribble_probability > 0). A ball can ask for a
 dribble instead of a kick: keep the ball rolling in the requested direction at
 the requested speed (DRIBBLE_SPEED) and stay with it. The request uses the
@@ -110,6 +118,8 @@ ROLLING_DISTANCE = (1.0, 2.0)  # m
 ROLLING_SPEED = (0.8, 1.8)  # m/s at the start; rolling friction takes about 0.3 m/s per second
 ROLLING_MISS = 0.4  # m: how far beside the robot the ball is aimed, at most
 ROLLING_KICK_SPEED = 0.3  # m/s before the kick: above it, the kick counts as one of a rolling ball
+CONTROL_STEPS = 5  # steps after a touch of a moving ball until it is a kick or a control touch
+CONTROL_MARGIN = 0.2  # m/s: a kick makes the ball at least this much faster than it was
 DRIBBLE_SPEED = (0.3, 1.0)  # m/s: the requested ball speed
 DRIBBLE_SECONDS = (8.0, 16.0)  # how long one ball is dribbled
 DRIBBLE_HOLD_SECONDS = (3.0, 8.0)  # how long a direction and speed are held
@@ -316,6 +326,9 @@ class BKickCommandCfg(CommandTermCfg):
     escape_distance: float | None = None
     """A ball not yet kicked and farther than this from the robot (m) is
     replaced, without counting as a kick. None: never (theirs)."""
+    control_touch: bool = False
+    """A touch that only slows or deflects a moving ball is not the kick
+    (module docstring, "Control touch")."""
     dribble_probability: float = 0.0
     """Share of requests that are a dribble (module docstring)."""
     dribble_speed: tuple[float, float] = DRIBBLE_SPEED
@@ -377,6 +390,9 @@ class BKickCommand(CommandTerm):
         self.ball_fresh, self.env_fresh = z(dtype=torch.bool), z(dtype=torch.bool)
         self.kick_foot_right = z(dtype=torch.bool)
         self.escaped = 0  # balls replaced because they rolled away
+        self.pending = z(dtype=torch.bool)  # touched, not yet known to be a kick (control_touch)
+        self.control_touches = z(dtype=torch.long)  # of the current ball
+        self.control_total = 0
         # dribble
         self.dribble, self.touched = z(dtype=torch.bool), z(dtype=torch.bool)
         self.dribble_speed = z()
@@ -405,7 +421,8 @@ class BKickCommand(CommandTerm):
         self.actor_obs, self.privileged_obs = z(ACTOR_DIM), z(PRIVILEGED_DIM)
         for name in ("kicks", "kick_direction_error", "kick_speed_error", "kick_speed", "left_kicks",
                      "rolling_kicks", "rolling_kick_direction_error", "balls_escaped",
-                     "dribble_steps", "dribble_near_steps", "dribble_velocity_error", "dribble_touches"):
+                     "dribble_steps", "dribble_near_steps", "dribble_velocity_error", "dribble_touches",
+                     "control_touches"):
             self.metrics[name] = z()
 
         model = env.sim.mj_model
@@ -505,6 +522,7 @@ class BKickCommand(CommandTerm):
         self.strong[env_ids] &= ~dribble
         self.allow_deviation[env_ids] &= ~dribble
         self.touched[env_ids] = False
+        self.control_touches[env_ids] = 0
         self.dribble_end[env_ids] = (torch.empty(n, device=dev).uniform_(*DRIBBLE_SECONDS) / self._env.step_dt).long()
         self._spawn_ball(env_ids[new])
         self._request(env_ids)
@@ -664,6 +682,9 @@ class BKickCommand(CommandTerm):
                                          torch.where(speed < BALL_STILL_SPEED, self.still_counter + 1, 0.0))
         self.vel_at_kick = torch.where(self.kicked_counter <= 1, speed, torch.maximum(self.vel_at_kick, speed))
         self.vel_before_kick = torch.where(kicked, self.vel_before_kick, speed)
+        self.pending = (kicked & ~self.dribble & (self.vel_before_kick > ROLLING_KICK_SPEED)
+                        & (self.vel_at_kick < self.vel_before_kick + CONTROL_MARGIN)) if cfg.control_touch \
+            else torch.zeros_like(kicked)
         slow = (~kicked & (speed > 1.5) & ~(self.dribble & self.touched)).nonzero().flatten()
         if len(slow):
             factor = 0.97 - 0.2 * (ball_distance[slow] - 2).clamp(min=0.0)
@@ -736,8 +757,17 @@ class BKickCommand(CommandTerm):
             direction = self.direction
 
         self._update_odometry(k)
-        self._terminations(k, min_dis, kicked)
+        self._terminations(k, min_dis, kicked & ~self.pending)
         self._rewards(k, act, kicked, direction, speed, dt)
+        # A control touch: the ball was not made faster. It stays and the
+        # next touch is detected.
+        control = self.pending & (self.kicked_counter >= CONTROL_STEPS) & ~self.reset_ball
+        self.control_touches += control.long()
+        self.metrics["control_touches"] += control.float()
+        self.control_total += int(control.sum())
+        self.kicked_counter[control] = 0
+        self.still_counter[control] = 0
+        self.freeze &= ~control
         # A dribbled ball stays: the touch is over after DRIBBLE_REARM steps
         # and the next one is detected.
         rearm = self.dribble & (self.kicked_counter >= DRIBBLE_REARM)
@@ -822,6 +852,7 @@ class BKickCommand(CommandTerm):
                     "ball_speed_before": float(self.vel_before_kick[e]),
                     "right_foot": bool(self.kick_foot_right[e]), "steps": int(self.ball_steps[e]),
                     "full_window": bool(self.kicked_counter[e] >= TIME_AFTER_KICK),
+                    "control_touches": int(self.control_touches[e]),
                 })
 
     # --- rewards ----------------------------------------------------------------
@@ -891,6 +922,7 @@ class BKickCommand(CommandTerm):
         negative = (st.kick_direction_negative_factor * (1.0 - 0.9 * self.vel_before_kick.clamp(max=2.0) / 2.0)
                     * (0.1 + 0.9 * ((self.request_changed - 0.25 / dt) / (0.5 / dt)).clamp(0.0, 1.0)))
         d = torch.where(d < 0, d * negative, d * height_ratio * inside * sole_yaw)
+        d = torch.where(self.pending, 0.0, d)  # not a kick yet, perhaps a control touch
         r["ball_kick_direction"] = d
         v_kick = self.vel_at_kick
         hit = torch.exp(-torch.square(self.target_speed() - v_kick) / st.ball_velocity_sigma) * (n_kick > 1).float()
