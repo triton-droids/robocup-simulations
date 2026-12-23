@@ -30,13 +30,13 @@ head:
 camera:
   model: "D-Robotics X5 Wide-Angle Stereo (CAMERA_Model_BOOSTER_MIPI, no head IMU)"
   color_width: 544
-  color_height: 488
+  color_height: 448
   color_fps: 30
   depth_width: 544
-  depth_height: 488
+  depth_height: 448
   depth_fps: 30
-  hfov_deg: 105.0
-  vfov_deg: 94.0
+  hfov_deg: 103.7
+  vfov_deg: 93.1
 
 kick:
   supported: true

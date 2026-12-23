@@ -189,3 +189,76 @@ def test_booster_ros2_rpc_client_publishes_exact_rpc_req_msgs():
         (2008, {'version': 0}),
     ]
     assert all(len(m.uuid) == 32 for m in published)
+
+
+def test_python_sdk_strict_k1_bindings_do_not_raise_type_error():
+    """Physical K1 booster_robotics_sdk_python exposes only B1LocoApiId.{kChangeMode,kMove,kRotateHead}
+    and RobotMode without kSoccer, and pybind11 rejects raw ints in SendApiRequest/ChangeMode."""
+    from enum import Enum
+
+    class StrictApiId(Enum):
+        kChangeMode = 2000
+        kMove = 2001
+        kRotateHead = 2004
+
+    class StrictRobotMode(Enum):
+        kUnknown = -1
+        kDamping = 0
+        kPrepare = 1
+        kWalking = 2
+        kCustom = 3
+
+    calls = []
+    warnings = []
+
+    class FakeChannelFactory:
+        @classmethod
+        def Instance(cls):
+            return cls()
+
+        def Init(self, domain_id, iface=''):
+            calls.append(('InitFactory', domain_id, iface))
+
+    class StrictK1LocoClient:
+        def Init(self, robot_name=''):
+            calls.append(('Init', robot_name))
+
+        def ChangeMode(self, mode):
+            if not isinstance(mode, StrictRobotMode):
+                raise TypeError(f'expected StrictRobotMode, got {type(mode)}')
+            calls.append(('ChangeMode', mode.name))
+            return 0
+
+        def SendApiRequest(self, api_id, body):
+            if not isinstance(api_id, StrictApiId):
+                raise TypeError(f'expected StrictApiId, got {type(api_id)}')
+            calls.append(('SendApiRequest', api_id.name, body))
+            return 0
+
+        def GetUp(self):
+            calls.append(('GetUp', ()))
+            return 0
+
+    class FakeK1Sdk:
+        ChannelFactory = FakeChannelFactory
+        B1LocoClient = StrictK1LocoClient
+        B1LocoApiId = StrictApiId
+        RobotMode = StrictRobotMode
+
+    client = BoosterPythonSdkClient(
+        sdk_module=FakeK1Sdk,
+        warn_logger=warnings.append,
+    )
+    # Normal modes and 0-arg GetUp work via Python SDK directly.
+    assert 'OK' in client.change_mode('kPrepare')
+    assert 'OK' in client.get_up()
+    # Missing enum members (kVisualKick, kSoccer) must warn cleanly instead of raising TypeError.
+    vk_res = client.visual_kick('kick', 'left', 0.0, 2.0)
+    assert 'unavailable' in vk_res.lower()
+    stop_res = client.stop_visual_kick()
+    assert 'skipped' in stop_res.lower()
+    soccer_res = client.change_mode('kSoccer')
+    assert 'not exposed' in soccer_res.lower()
+    assert ('ChangeMode', 'kPrepare') in calls
+    assert ('GetUp', ()) in calls
+    assert len(warnings) >= 2

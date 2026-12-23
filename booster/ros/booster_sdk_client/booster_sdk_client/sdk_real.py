@@ -131,6 +131,10 @@ class BoosterPythonSdkClient:
         else:
             self._client.Init()
 
+        self._robot_name = robot_name
+        self._rpc_fallback_pub: Any = None
+        self._rpc_fallback_cls: Any = None
+        self._rpc_fallback_attempted = False
         self._kick_pub, self._kick_cls = _try_create_kick_publisher(ros_node, kick_topic)
         self._log(
             f'[BOOSTER_SDK] Connected B1LocoClient '
@@ -166,6 +170,39 @@ class BoosterPythonSdkClient:
         self._warn(msg)
         return msg
 
+    def _send_ros2_rpc_fallback(self, api_id: LocoApiId, body: str) -> Optional[str]:
+        """Fallback to ROS 2 LocoApiTopicReq when Python SDK bindings lack an enum/method."""
+        if self._ros_node is None:
+            return None
+        if not self._rpc_fallback_attempted:
+            self._rpc_fallback_attempted = True
+            try:
+                rpc_mod = importlib.import_module('booster_msgs.msg')
+                self._rpc_fallback_cls = getattr(rpc_mod, 'RpcReqMsg')
+                self._rpc_fallback_pub = self._ros_node.create_publisher(
+                    self._rpc_fallback_cls,
+                    loco_api_req_topic(self._robot_name),
+                    10,
+                )
+            except (ImportError, AttributeError):
+                self._rpc_fallback_cls = None
+                self._rpc_fallback_pub = None
+        if self._rpc_fallback_pub is None or self._rpc_fallback_cls is None:
+            return None
+        msg = self._rpc_fallback_cls()
+        msg.uuid = uuid.uuid4().hex
+        msg.header = build_rpc_header(api_id)
+        msg.body = body
+        self._rpc_fallback_pub.publish(msg)
+        return f'[BOOSTER_SDK->ROS2_RPC] {api_id.name}({int(api_id)}) {body}'
+
+    def _resolve_sdk_api_enum(self, name: str) -> Any:
+        for enum_attr in ('B1LocoApiId', 'LocoApiId'):
+            api_enum = getattr(self._sdk, enum_attr, None)
+            if api_enum is not None and hasattr(api_enum, name):
+                return getattr(api_enum, name)
+        return None
+
     def visual_kick(
         self,
         kick_type: str,
@@ -187,21 +224,25 @@ class BoosterPythonSdkClient:
                 f'VisualKick(start=True, type={kick_type}, foot={foot}, ref_pub={published_ref})',
                 ret,
             )
+        body = build_visual_kick_body(True, self._visual_kick_version)
         if hasattr(self._client, 'SendApiRequest'):
-            api_enum = getattr(self._sdk, 'LocoApiId', None)
-            api_id = getattr(api_enum, 'kVisualKick', int(LocoApiId.kVisualKick))
-            ret = self._client.SendApiRequest(
-                api_id,
-                build_visual_kick_body(True, self._visual_kick_version),
-            )
-            return self._check_ret(
-                f'SendApiRequest(kVisualKick, type={kick_type}, foot={foot}, ref_pub={published_ref})',
-                ret,
-            )
+            api_id = self._resolve_sdk_api_enum('kVisualKick')
+            if api_id is not None:
+                ret = self._client.SendApiRequest(api_id, body)
+                return self._check_ret(
+                    f'SendApiRequest(kVisualKick, type={kick_type}, foot={foot}, ref_pub={published_ref})',
+                    ret,
+                )
+        rpc_res = self._send_ros2_rpc_fallback(LocoApiId.kVisualKick, body)
+        if rpc_res is not None:
+            return rpc_res
         if hasattr(self._client, 'Shoot'):
             ret = self._client.Shoot()
             return self._check_ret(f'Shoot(type={kick_type}, foot={foot})', ret)
-        msg = '[BOOSTER_SDK] Neither VisualKick nor SendApiRequest/Shoot available on B1LocoClient'
+        msg = (
+            '[BOOSTER_SDK] VisualKick unavailable in Python SDK bindings (B1LocoApiId lacks '
+            'kVisualKick and ROS 2 RPC fallback unavailable); use sdk_backend:=ros2_rpc'
+        )
         self._warn(msg)
         return msg
 
@@ -214,14 +255,15 @@ class BoosterPythonSdkClient:
             else:
                 ret = self._client.VisualKick(False)
             return self._check_ret('VisualKick(start=False)', ret)
+        body = build_visual_kick_body(False, self._visual_kick_version)
         if hasattr(self._client, 'SendApiRequest'):
-            api_enum = getattr(self._sdk, 'LocoApiId', None)
-            api_id = getattr(api_enum, 'kVisualKick', int(LocoApiId.kVisualKick))
-            ret = self._client.SendApiRequest(
-                api_id,
-                build_visual_kick_body(False, self._visual_kick_version),
-            )
-            return self._check_ret('SendApiRequest(kVisualKick, start=False)', ret)
+            api_id = self._resolve_sdk_api_enum('kVisualKick')
+            if api_id is not None:
+                ret = self._client.SendApiRequest(api_id, body)
+                return self._check_ret('SendApiRequest(kVisualKick, start=False)', ret)
+        rpc_res = self._send_ros2_rpc_fallback(LocoApiId.kVisualKick, body)
+        if rpc_res is not None:
+            return rpc_res
         return '[BOOSTER_SDK] VisualKick(start=False) skipped: API unavailable'
 
     def get_up(self) -> str:
@@ -238,10 +280,20 @@ class BoosterPythonSdkClient:
         sdk_mode_enum = getattr(self._sdk, 'RobotMode', None)
         if sdk_mode_enum is not None and hasattr(sdk_mode_enum, mode.name):
             sdk_mode = getattr(sdk_mode_enum, mode.name)
-        else:
-            sdk_mode = int(mode)
-        ret = self._client.ChangeMode(sdk_mode)
-        return self._check_ret(f'ChangeMode({mode.name})', ret)
+            ret = self._client.ChangeMode(sdk_mode)
+            return self._check_ret(f'ChangeMode({mode.name})', ret)
+        rpc_res = self._send_ros2_rpc_fallback(LocoApiId.kChangeMode, build_change_mode_body(mode))
+        if rpc_res is not None:
+            return rpc_res
+        if sdk_mode_enum is None:
+            ret = self._client.ChangeMode(int(mode))
+            return self._check_ret(f'ChangeMode({mode.name})', ret)
+        msg = (
+            f'[BOOSTER_SDK] RobotMode.{mode.name} not exposed by Python SDK bindings and '
+            'ROS 2 RPC fallback unavailable'
+        )
+        self._warn(msg)
+        return msg
 
     def get_mode(self) -> Optional[RobotMode]:
         """Query current RobotMode via B1LocoClient.GetMode when exposed by the SDK."""
@@ -305,6 +357,10 @@ class BoosterRos2RpcClient:
         self._rpc_cls = rpc_msg_cls
         self.rpc_topic = loco_api_req_topic(robot_name)
         self._pub = ros_node.create_publisher(self._rpc_cls, self.rpc_topic, 10)
+        self._robot_name = robot_name
+        self._rpc_fallback_pub: Any = None
+        self._rpc_fallback_cls: Any = None
+        self._rpc_fallback_attempted = False
         self._kick_pub, self._kick_cls = _try_create_kick_publisher(ros_node, kick_topic)
         self._log(f'[BOOSTER_ROS2_RPC] Publishing RpcReqMsg on {self.rpc_topic}')
 

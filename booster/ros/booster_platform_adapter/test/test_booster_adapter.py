@@ -796,3 +796,66 @@ def test_adapter_drives_mujoco_k1_end_to_end():
         assert sim._thread is None  # destroy_node stopped the simulation
     finally:
         rclpy.shutdown()
+
+
+def test_root_prefix_passthrough_prevents_imu_dual_publish_and_bridges_tf():
+    """Physical K1 publishes /imu/data, /odom, /tf at '/'. With booster_topic_prefix:='/':
+      - /imu/data is passthrough (no _imu_pub, _on_low_state_msg must NOT publish onto /imu/data)
+      - static trunk -> base_link and base_link -> base_footprint TFs are published
+      - native /odom still drives odom -> trunk TF without republishing /odom
+      - booster_kick_topic respects booster_topic_prefix
+    """
+    from types import SimpleNamespace
+
+    rclpy.init(args=['--ros-args', '-p', 'dry_run:=true', '-p', 'booster_topic_prefix:=/'])
+    try:
+        adapter = BoosterAdapterNode()
+        try:
+            assert adapter._native_imu_passthrough is True
+            assert adapter._imu_pub is None
+            assert adapter._native_odom_passthrough is True
+            assert adapter._odom_pub is None
+            assert adapter._odom_tf_only_sub is not None
+            assert adapter._native_tf_passthrough is True
+
+            # Static TF map bridges Booster's native trunk -> base_link -> base_footprint.
+            assert 'base_link' in adapter._static_tf_map
+            assert adapter._static_tf_map['base_link'].header.frame_id == 'trunk'
+            assert 'base_footprint' in adapter._static_tf_map
+            assert adapter._static_tf_map['base_footprint'].header.frame_id == 'base_link'
+
+            # _on_low_state_msg must not crash or publish onto /imu/data or /imu/data_raw
+            # when native /imu/data is passthrough.
+            raw_msgs = []
+            if adapter._imu_raw_pub is not None:
+                adapter._imu_raw_pub.publish = raw_msgs.append
+            fake_low = SimpleNamespace(
+                imu_state=SimpleNamespace(
+                    rpy=[0.0, 1.4, 0.0],
+                    gyro=[0.0, 0.0, 0.0],
+                    acc=[-9.6, 0.0, 1.5],
+                )
+            )
+            adapter._on_low_state_msg(fake_low)
+            assert raw_msgs == []
+
+            # Passthrough /odom broadcasts odom -> trunk TF without republishing /odom.
+            tf_msgs = []
+            adapter._tf_pub.publish = tf_msgs.append
+            odom = Odometry()
+            odom.header.frame_id = 'odom'
+            odom.child_frame_id = 'trunk'
+            odom.pose.pose.position.x = 1.25
+            odom.pose.pose.orientation.w = 1.0
+            adapter._on_passthrough_odom_tf(odom)
+            assert len(tf_msgs) == 1
+            assert tf_msgs[0].transforms[0].header.frame_id == 'odom'
+            assert tf_msgs[0].transforms[0].child_frame_id == 'trunk'
+            assert tf_msgs[0].transforms[0].transform.translation.x == pytest.approx(1.25)
+
+            # Prefix helper maps kick_ball consistently.
+            assert adapter._apply_topic_prefix('rt/kick_ball') == '/kick_ball'
+        finally:
+            adapter.destroy_node()
+    finally:
+        rclpy.shutdown()

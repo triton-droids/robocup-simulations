@@ -61,13 +61,13 @@ Protocol constants, API IDs, enums, and JSON schemas match
 `booster_sdk_client/caps/platform_caps_k1.yaml` (and `platform_caps_k1_slow.yaml`) reflect
 the K1 **D-Robotics X5 wide-angle stereo camera** (`CAMERA_Model_BOOSTER_MIPI`, no head IMU):
 
-- **Resolution & FOV**: `544×488 @ 30 fps`, HFOV `105°`, VFOV `94°`
+- **Resolution & FOV**: `544×448 @ 30 fps`, HFOV `~103.7°`, VFOV `~93.1°` (`frame_id: head_color_optical_frame`, verified on physical K1)
 - **Topics**:
-  - Rectified RGB: `/StereoNetNode/rectified_image`
-  - Aligned depth (`16UC1`, mm): `/StereoNetNode/stereonet_depth`
-  - CameraInfo: `/StereoNetNode/stereonet_depth/camera_info`
+  - Rectified RGB: `/boostercamera/head/rgb` (`/boostercamera/head/rgb/camera_info`)
+  - Aligned depth (`16UC1`, mm): `/boostercamera/head/depth`
+  - Depth CameraInfo: `/boostercamera/head/depth/camera_info`
 - In `booster_robot.launch.py`, leaving `camera_info_topic` empty auto-selects
-  `/StereoNetNode/stereonet_depth/camera_info` on `booster_k1` and
+  `/boostercamera/head/depth/camera_info` on `booster_k1` and
   `/camera/camera/color/camera_info` on `booster_t1` when `enable_gaze_tracking:=true`.
 - Any fields marked `TODO` in `platform_caps_*.yaml` have not yet been measured on physical
   hardware.
@@ -185,7 +185,7 @@ ros2 launch launch/run.launch.py profile:=booster_k1_first_boot \
 | `localhost_only` | `0` | `booster_robot` | `0` enables cross-board DDS discovery; `1` confines to localhost |
 | `enable_safety` | `true` | `booster_robot` | Start `humanoid_safety` supervisor (`config/safety_booster.yaml`) |
 | `enable_gaze_tracking` | `false` | `booster_robot` | Start `humanoid_vision/gaze_tracker_node` |
-| `camera_info_topic` | `''` | `booster_robot` | Empty auto-picks K1 StereoNetNode or T1 D435 `camera_info` |
+| `camera_info_topic` | `''` | `booster_robot` | Empty auto-picks K1 `/boostercamera/head/depth/camera_info` or T1 D435 `camera_info` |
 | `enable_action_mux` | `false` | `booster_robot` | Start `humanoid_bringup/action_mux_node` |
 | `restamp_imu_to_local_clock` | `false` | `booster_robot` | Re-stamp incoming IMU messages to local ROS clock on cross-board setups |
 

@@ -29,7 +29,7 @@ _MODULES = (
 )
 
 _TOPIC_PATTERNS = re.compile(
-    r'imu|low_state|odom|tf|fall|battery|locoapi|kick|camera|color|depth|zed|stereonet|rectif|x5camera',
+    r'imu|low_state|odom|tf|fall|battery|locoapi|kick|boostercamera|camera|color|depth|zed|stereonet|rectif|x5camera',
     re.IGNORECASE,
 )
 
@@ -104,7 +104,7 @@ def _suggest_commands(found: dict[str, bool], topics: list[tuple[str, str]]) -> 
         print('  [INFO] Neither python_sdk nor ros2_rpc detected; start with dry_run:=true.')
 
     prefix_arg = ''
-    if any(t in ('/low_state', '/fall_down', '/battery_state') for t, _ in topics):
+    if any(t in ('/imu/data', '/low_state', '/fall_down', '/battery_state') for t, _ in topics):
         prefix_arg = 'booster_topic_prefix:=/ '
 
     dry = 'true' if backend == 'stub' else 'false'

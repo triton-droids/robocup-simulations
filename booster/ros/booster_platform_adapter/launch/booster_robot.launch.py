@@ -114,7 +114,7 @@ def _build_booster_nodes(context):
         camera_info_topic = arg('camera_info_topic').perform(context).strip()
         if not camera_info_topic:
             camera_info_topic = (
-                '/StereoNetNode/stereonet_depth/camera_info'
+                '/boostercamera/head/depth/camera_info'
                 if model == 'booster_k1'
                 else '/camera/camera/color/camera_info'
             )
@@ -210,7 +210,7 @@ def generate_launch_description():
         DeclareLaunchArgument('enable_gaze_tracking', default_value='false', choices=['true', 'false']),
         DeclareLaunchArgument(
             'camera_info_topic', default_value='',
-            description='enable_gaze_tracking:=true: CameraInfo topic for gaze_tracker_node (empty: /StereoNetNode/stereonet_depth/camera_info on booster_k1, /camera/camera/color/camera_info on booster_t1)',
+            description='enable_gaze_tracking:=true: CameraInfo topic for gaze_tracker_node (empty: /boostercamera/head/depth/camera_info on booster_k1, /camera/camera/color/camera_info on booster_t1)',
         ),
         DeclareLaunchArgument('log_level', default_value='info'),
         DeclareLaunchArgument(

@@ -541,6 +541,7 @@ class BoosterAdapterNode(Node):
         self._caps_source_path = _resolve_caps_path(model, caps_file_param)
         self.caps: Mapping[str, Any] = load_caps(model, caps_file_param)
 
+        self._topic_prefix = str(self.get_parameter('booster_topic_prefix').value).strip()
         self.sdk_backend_name = self._resolve_backend_name()
         self.sdk: BoosterSdkInterface = sdk or self._create_sdk_client(self.sdk_backend_name)
         self._dispatcher = _SdkDispatcher(
@@ -646,25 +647,39 @@ class BoosterAdapterNode(Node):
             reliability=ReliabilityPolicy.RELIABLE,
             durability=DurabilityPolicy.VOLATILE,
         )
-        self._topic_prefix = str(self.get_parameter('booster_topic_prefix').value).strip()
         in_imu = self._apply_topic_prefix(str(self.get_parameter('booster_imu_topic').value))
         out_imu = str(self.get_parameter('out_imu_topic').value)
         out_imu_raw = str(self.get_parameter('out_imu_raw_topic').value)
-        self._imu_pub = self.create_publisher(Imu, out_imu, imu_pub_qos)
+        self._native_imu_passthrough = bool(_norm_topic(in_imu)) and (
+            _norm_topic(in_imu) == _norm_topic(out_imu)
+        )
+        self._imu_pub = (
+            None if self._native_imu_passthrough else self.create_publisher(Imu, out_imu, imu_pub_qos)
+        )
         self._imu_raw_pub = (
             self.create_publisher(Imu, out_imu_raw, imu_pub_qos)
             if bool(self.get_parameter('mirror_imu_raw').value)
+            and _norm_topic(out_imu_raw) != _norm_topic(in_imu)
             else None
         )
         in_odom = self._apply_topic_prefix(str(self.get_parameter('booster_odom_topic').value))
         out_odom = str(self.get_parameter('out_odom_topic').value)
-        self._odom_pub = self.create_publisher(Odometry, out_odom, 10)
+        self._native_odom_passthrough = bool(_norm_topic(in_odom)) and (
+            _norm_topic(in_odom) == _norm_topic(out_odom)
+        )
+        self._odom_pub = (
+            None if self._native_odom_passthrough else self.create_publisher(Odometry, out_odom, 10)
+        )
 
         in_joints = self._apply_topic_prefix(
             str(self.get_parameter('booster_joint_states_topic').value)
         )
         out_joints = str(self.get_parameter('out_joint_states_topic').value)
-        self._joint_pub = self.create_publisher(JointState, out_joints, 10)
+        self._joint_pub = (
+            None
+            if bool(_norm_topic(in_joints)) and _norm_topic(in_joints) == _norm_topic(out_joints)
+            else self.create_publisher(JointState, out_joints, 10)
+        )
 
         in_tf = self._apply_topic_prefix(str(self.get_parameter('booster_tf_topic').value))
         out_tf = str(self.get_parameter('out_tf_topic').value)
@@ -682,6 +697,11 @@ class BoosterAdapterNode(Node):
         self._rt_odom_sub = self._create_guarded_relay_sub(
             Odometry, in_odom, (out_odom,), self._on_rt_odom, qos_profile_sensor_data
         )
+        self._odom_tf_only_sub = None
+        if self._native_odom_passthrough and self._publish_odom_tf:
+            self._odom_tf_only_sub = self.create_subscription(
+                Odometry, in_odom, self._on_passthrough_odom_tf, qos_profile_sensor_data
+            )
         self._rt_joint_sub = self._create_guarded_relay_sub(
             JointState, in_joints, (out_joints,), self._on_rt_joint_states, qos_profile_sensor_data
         )
@@ -691,16 +711,37 @@ class BoosterAdapterNode(Node):
         self._rt_tf_static_sub = self._create_guarded_relay_sub(
             TFMessage, in_tf_static, (out_tf_static,), self._on_rt_tf_static, tf_static_qos
         )
+        self._native_tf_passthrough = self._rt_tf_sub is None and bool(_norm_topic(in_tf))
 
         self._fall_down_sub = None
         self._battery_sub = None
         self._low_state_sub = None
         self._setup_optional_booster_status_subs()
 
-        # Publish static base_link -> base_footprint TF so BT & avoidance can always
-        # resolve base_footprint without creating multi-parent TF conflicts.
+        # Publish static TFs so base_link and base_footprint stay connected to Booster's
+        # native trunk TF tree (e.g. trunk -> head_color_optical_frame) when /tf is passthrough.
+        initial_static_tfs: list[TransformStamped] = []
+        if (
+            self._native_tf_passthrough
+            and self._trunk_frame
+            and self._trunk_frame != self.base_frame
+        ):
+            trunk_to_base = TransformStamped()
+            trunk_to_base.header.stamp = self.get_clock().now().to_msg()
+            trunk_to_base.header.frame_id = self._trunk_frame
+            trunk_to_base.child_frame_id = self.base_frame
+            trunk_to_base.transform.rotation.w = 1.0
+            initial_static_tfs.append(trunk_to_base)
         if self._publish_base_footprint_tf and self._base_footprint_frame != self.base_frame:
-            self._publish_static_base_footprint()
+            tf = TransformStamped()
+            tf.header.stamp = self.get_clock().now().to_msg()
+            tf.header.frame_id = self.base_frame
+            tf.child_frame_id = self._base_footprint_frame
+            tf.transform.translation.z = -float(self._base_height_m)
+            tf.transform.rotation.w = 1.0
+            initial_static_tfs.append(tf)
+        if initial_static_tfs:
+            self._publish_merged_static_tfs(initial_static_tfs)
 
         rate_hz = max(1.0, float(self.get_parameter('status_rate_hz').value))
         self._timer = self.create_timer(1.0 / rate_hz, self._on_timer)
@@ -782,7 +823,7 @@ class BoosterAdapterNode(Node):
         domain_id = int(self.get_parameter('sdk_domain_id').value)
         iface = str(self.get_parameter('network_interface').value).strip()
         robot_name = str(self.get_parameter('robot_name').value).strip()
-        kick_topic = str(self.get_parameter('booster_kick_topic').value).strip()
+        kick_topic = self._apply_topic_prefix(str(self.get_parameter('booster_kick_topic').value))
 
         def _make_python_sdk() -> BoosterPythonSdkClient:
             return BoosterPythonSdkClient(
@@ -872,7 +913,7 @@ class BoosterAdapterNode(Node):
                 qos_profile_sensor_data,
             )
         low_cls = getattr(bi_msgs, 'LowState', None)
-        if low_cls is not None:
+        if low_cls is not None and not self._native_imu_passthrough:
             self._low_state_sub = self.create_subscription(
                 low_cls,
                 self._apply_topic_prefix(str(self.get_parameter('booster_low_state_topic').value)),
@@ -1216,7 +1257,8 @@ class BoosterAdapterNode(Node):
             out.angular_velocity_covariance = msg.angular_velocity_covariance
             out.linear_acceleration = msg.linear_acceleration
             out.linear_acceleration_covariance = msg.linear_acceleration_covariance
-        self._imu_pub.publish(out)
+        if self._imu_pub is not None:
+            self._imu_pub.publish(out)
         if self._imu_raw_pub is not None:
             self._imu_raw_pub.publish(out)
 
@@ -1226,6 +1268,10 @@ class BoosterAdapterNode(Node):
 
     def _on_low_state_msg(self, msg: Any) -> None:
         """Fallback LowState.imu_state -> sensor_msgs/Imu when rt/imu/data is absent."""
+        # When Booster natively publishes on out_imu (e.g. booster_topic_prefix='/'),
+        # do not publish synthesized IMU onto /imu/data (would collide with native 500 Hz IMU).
+        if self._native_imu_passthrough:
+            return
         now = self.get_clock().now()
         now_ns = now.nanoseconds
         if self._last_rt_imu_rx_ns is not None and (now_ns - self._last_rt_imu_rx_ns) * 1e-9 < 0.5:
@@ -1252,22 +1298,12 @@ class BoosterAdapterNode(Node):
         imu.linear_acceleration.x = float(acc[0])
         imu.linear_acceleration.y = float(acc[1])
         imu.linear_acceleration.z = float(acc[2])
-        self._imu_pub.publish(imu)
+        if self._imu_pub is not None:
+            self._imu_pub.publish(imu)
         if self._imu_raw_pub is not None:
             self._imu_raw_pub.publish(imu)
 
-    def _on_rt_odom(self, msg: Odometry) -> None:
-        parent = _normalize_frame(msg.header.frame_id, self._trunk_frame, self.base_frame)
-        child = _normalize_frame(msg.child_frame_id, self._trunk_frame, self.base_frame)
-        out = msg
-        if parent != msg.header.frame_id or child != msg.child_frame_id:
-            out = Odometry()  # a copy: the received message is not modified
-            out.header.stamp = msg.header.stamp
-            out.header.frame_id = parent
-            out.child_frame_id = child
-            out.pose = msg.pose
-            out.twist = msg.twist
-        self._odom_pub.publish(out)
+    def _broadcast_odom_tf(self, msg: Odometry, parent: str, child: str) -> None:
         if not self._publish_odom_tf:
             return
         now = self.get_clock().now()
@@ -1284,7 +1320,7 @@ class BoosterAdapterNode(Node):
             else now.to_msg()
         )
         tf.header.frame_id = parent or self._odom_frame
-        tf.child_frame_id = self.base_frame
+        tf.child_frame_id = child
         tf.transform.translation.x = float(msg.pose.pose.position.x)
         tf.transform.translation.y = float(msg.pose.pose.position.y)
         tf.transform.translation.z = float(msg.pose.pose.position.z)
@@ -1299,8 +1335,34 @@ class BoosterAdapterNode(Node):
             tf.transform.rotation.w = 1.0
         self._tf_pub.publish(TFMessage(transforms=[tf]))
 
+    def _on_passthrough_odom_tf(self, msg: Odometry) -> None:
+        """Broadcast odom -> trunk (or base_link) TF from native /odom without republishing /odom."""
+        parent = (msg.header.frame_id or '').strip() or self._odom_frame
+        child = (
+            self._trunk_frame
+            if self._native_tf_passthrough and self._trunk_frame
+            else self.base_frame
+        )
+        self._broadcast_odom_tf(msg, parent, child)
+
+    def _on_rt_odom(self, msg: Odometry) -> None:
+        parent = _normalize_frame(msg.header.frame_id, self._trunk_frame, self.base_frame)
+        child = _normalize_frame(msg.child_frame_id, self._trunk_frame, self.base_frame)
+        out = msg
+        if parent != msg.header.frame_id or child != msg.child_frame_id:
+            out = Odometry()  # a copy: the received message is not modified
+            out.header.stamp = msg.header.stamp
+            out.header.frame_id = parent
+            out.child_frame_id = child
+            out.pose = msg.pose
+            out.twist = msg.twist
+        if self._odom_pub is not None:
+            self._odom_pub.publish(out)
+        self._broadcast_odom_tf(msg, parent, self.base_frame)
+
     def _on_rt_joint_states(self, msg: JointState) -> None:
-        self._joint_pub.publish(msg)
+        if self._joint_pub is not None:
+            self._joint_pub.publish(msg)
 
     def _remap_tf_message(self, msg: TFMessage, track_odom: bool = False) -> TFMessage:
         if not msg.transforms:
