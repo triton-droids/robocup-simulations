@@ -232,6 +232,75 @@ class DeploySafetyTest(unittest.TestCase):
         presses.append(1)
         self.assertEqual(p._command(), zero)
 
+    def test_tracked_ball_from_the_chase_status(self):
+        import json
+
+        import numpy as np
+
+        portal = self.portal()
+        shared = NS(dtype=np.dtype([(k, float) for k in ("x", "y", "std", "unseen", "time")]))
+        shared.write = lambda data: setattr(shared, "data", data.copy())
+        shared.read = lambda: shared.data
+        shared.write(np.zeros((1,), dtype=shared.dtype))
+        portal.synced_ball = shared
+        c = self.controller(portal)
+        self.assertIsNone(c.tracked_ball())
+        ball = dict(status="tracking", position_robot=[0.6, -0.1], position_std_m=0.04, since_seen_s=0.2)
+
+        def send(**changes):
+            portal._ball_handler(NS(data=json.dumps({"world_model": {**ball, **changes}})))
+
+        send()
+        self.assertEqual(c.tracked_ball()[:3], (0.6, -0.1, 0.04))
+        self.assertGreaterEqual(c.tracked_ball()[3], 0.2)
+        for bad in (dict(status="lost"), dict(position_robot=None), dict(position_std_m=float("nan"))):
+            send()
+            send(**bad)
+            self.assertIsNone(c.tracked_ball(), bad)
+        for text in ("not json", "{}", "[]"):
+            send()
+            portal._ball_handler(NS(data=text))
+            self.assertIsNone(c.tracked_ball(), text)
+        send()
+        shared.data["time"] -= 0.6
+        self.assertIsNone(c.tracked_ball())
+
+    def test_soccer_kicks_once_and_yields(self):
+        soccer = importlib.import_module("tasks.bhuman.bhuman_soccer")
+        p = soccer.BHumanSoccerPolicy.__new__(soccer.BHumanSoccerPolicy)
+        p.cfg = soccer.BHumanSoccerPolicyCfg(checkpoint_path="", kick_checkpoint_path="")
+        stick, seen, presses = NS(lin_vel_x=0.0, lin_vel_y=0.0, ang_vel_yaw=0.0), [None], []
+        p.robot = NS(data=NS(root_quat_w=[1.0, 0.0, 0.0, 0.0]))
+        p.controller = NS(vel_command=stick, tracked_ball=lambda: seen[0],
+                          kick_requested=lambda: bool(presses and presses.pop()))
+
+        def fresh():
+            p.time, p.chasing, p.chase_cmd, p._kick_until, p.kicks = 0.0, True, [0.0] * 3, None, 0
+            seen[0] = (0.6, 0.0, 0.05, 0.1)
+            stick.lin_vel_x = 0.0
+
+        fresh()
+        p.chasing = False
+        self.assertIsNone(p._ball())  # never without Y
+        for far in (None, (0.9, 0.0, 0.05, 0.1), (0.4, 0.4, 0.05, 0.1), (0.6, 0.0, 0.3, 0.1),
+                    (0.6, 0.0, 0.05, 1.5)):
+            fresh()
+            seen[0] = far
+            self.assertIsNone(p._ball(), far)
+        ends = dict(stick=lambda: setattr(stick, "lin_vel_x", 0.1), y=lambda: presses.append(1),
+                    left=lambda: seen.__setitem__(0, (1.5, 0.0, 0.05, 0.0)),
+                    lost=lambda: (seen.__setitem__(0, None), setattr(p, "time", 0.6)),
+                    time=lambda: setattr(p, "time", p.cfg.kick_s))
+        for why, end in ends.items():
+            fresh()
+            self.assertIsNotNone(p._ball(), why)
+            end()
+            self.assertIsNone(p._ball(), why)
+            self.assertFalse(p.chasing, why)
+            stick.lin_vel_x, seen[0] = 0.0, (0.6, 0.0, 0.05, 0.1)
+            self.assertIsNone(p._ball(), why)  # one Y, one kick
+            self.assertEqual(p.kicks, 1)
+
     # --- the remote ------------------------------------------------------------
 
     def test_unplugged_joystick_stops_motion(self):
