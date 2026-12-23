@@ -138,7 +138,14 @@ def load(log_dir: str | os.PathLike) -> dict:
     parts = sorted(log_dir.glob("part_*.npz"))
     if not parts:
         raise FileNotFoundError(f"no part_*.npz in {log_dir}")
-    chunks = [dict(np.load(p)) for p in parts]
+    chunks = []
+    for p in parts:
+        try:
+            chunks.append(dict(np.load(p)))
+        except (EOFError, OSError, ValueError) as e:  # e.g. cut short by a power-off
+            print(f"skipping {p.name}: {e}")
+    if not chunks:
+        raise FileNotFoundError(f"no readable part in {log_dir}")
     keys = sorted({k for c in chunks for k in c})
     data = {k: np.concatenate([c[k] for c in chunks if k in c]) for k in keys}
     meta = log_dir / "meta.json"
