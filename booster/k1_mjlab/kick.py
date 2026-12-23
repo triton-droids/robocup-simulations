@@ -86,6 +86,7 @@ from k1_mjlab.ball import (
     BALL,
     BALL_CONTACT_SENSOR,
     BALL_OFFSET_NOISE,
+    BALL_RADIUS,
     kick_ball_position,
     place_ball,
 )
@@ -190,6 +191,13 @@ class TaskModeCommandCfg(CommandTermCfg):
     """Walk, stop, kick: when the kick is due, start it only if the feet
     stand as in the clip's first frame; otherwise re-step and check again
     (stance_gate.py)."""
+    blind_probability: float = 0.0
+    """Chance that a kick is blind, drawn at its start. A blind kick's actor
+    is told the ball lies at the clip's nominal spot for the whole kick (no
+    placement noise, never moving), placed relative to the clip's reference
+    root: what the robot can compute with no perception and no state
+    estimate. The physical ball is placed with noise as usual, and the
+    critic sees it."""
 
     def build(self, env: ManagerBasedRlEnv) -> TaskModeCommand:
         return TaskModeCommand(self, env)
@@ -231,6 +239,8 @@ class TaskModeCommand(CommandTerm):
         self.handoff_steps = torch.full((n,), -1, dtype=torch.long, device=dev)
         self.ball_offset_b = self.clip.ball_offset_b.repeat(n, 1)
         self.virtual_ball_w = torch.zeros(n, 3, device=dev)  # physical_ball=False
+        self.blind = torch.zeros(n, dtype=torch.bool, device=dev)  # blind_probability
+        self.blind_ball_w = torch.zeros(n, 3, device=dev)  # the nominal spot a blind actor is told
         # Walk, stop, kick episodes: steps since the episode began, the step
         # the stop and the kick begin (-1: no kick planned), and whether this
         # episode's kick has started (the speed curriculum counts its outcome).
@@ -299,14 +309,18 @@ class TaskModeCommand(CommandTerm):
 
     # --- observations ---------------------------------------------------------
 
-    def kick_value(self, name: str) -> torch.Tensor:
+    def kick_value(self, name: str, actor: bool = False) -> torch.Tensor:
+        """actor: the value the actor sees (blind kicks differ: blind_ball_pos_b)."""
         robot = self._env.scene[self.cfg.robot_name].data
         root_pos, root_quat = robot.root_link_pos_w, robot.root_link_quat_w
         if name == "aim":
             aim = self.aim_angle.unsqueeze(1) / AIM_REF
             return torch.cat([aim, torch.zeros_like(aim)], dim=1)
         if name == "ball_pos_b":
-            return quat_apply_inverse(root_quat, self.ball_position() - root_pos)
+            value = quat_apply_inverse(root_quat, self.ball_position() - root_pos)
+            if actor and self.cfg.blind_probability > 0.0:
+                value = torch.where(self.blind.unsqueeze(1), self.blind_ball_pos_b(), value)
+            return value
         if name == "ball_vel_b":
             return quat_apply_inverse(root_quat, self.ball_velocity())
         if name == "ref_joint_pos":
@@ -327,6 +341,11 @@ class TaskModeCommand(CommandTerm):
         if name == "progress":
             return (self.ref_frame().float() / (self.clip.num_frames - 1)).unsqueeze(1)
         raise KeyError(name)
+
+    def blind_ball_pos_b(self) -> torch.Tensor:
+        """The nominal ball (blind_ball_w) in the frame of the clip's
+        reference root at the current frame."""
+        return quat_apply_inverse(self.ref_body_quat_w()[:, 0], self.blind_ball_w - self.ref_body_pos_w()[:, 0])
 
     def ball_position(self) -> torch.Tensor:
         """The ball's centre (world): the physical ball's free joint (a kick
@@ -354,6 +373,7 @@ class TaskModeCommand(CommandTerm):
         self.kick_started[env_ids] = False
         self.ball_touched[env_ids] = False
         self.aim_angle[env_ids] = 0.0
+        self.blind[env_ids] = False
         self.resteps[env_ids] = 0
         self.restep_at[env_ids] = -1
         self.stance_err_at_kick[env_ids] = float("nan")
@@ -412,6 +432,10 @@ class TaskModeCommand(CommandTerm):
         ball_w = quat_apply(align, self.clip.ball_pos_w.expand(n, 3)) + align_pos
         self.ball_offset_b[env_ids] = quat_apply_inverse(yaw_quat(root[:, 3:7]), ball_w - root[:, :3])[:, :2]
         self._place_ball(env_ids)
+        # Blind kicks: the actor is told the nominal spot, resting on the floor.
+        self.blind[env_ids] = torch.rand(n, device=dev) < self.cfg.blind_probability
+        ball_w[:, 2] = self._env.scene.env_origins[env_ids, 2] + BALL_RADIUS
+        self.blind_ball_w[env_ids] = ball_w
         # Paper Eq. 3: the target is D from the ball, along the kick's
         # direction turned by the aim.
         ball_pos = self.ball_position()[env_ids]
@@ -519,9 +543,10 @@ def task_mode(env: ManagerBasedRlEnv, command_name: str = "task") -> torch.Tenso
 
 
 def gated_kick_obs(
-    env: ManagerBasedRlEnv, name: str, noise: float = 0.0, command_name: str = "task"
+    env: ManagerBasedRlEnv, name: str, noise: float = 0.0, command_name: str = "task", actor: bool = False
 ) -> torch.Tensor:
     """One kick quantity times is_kick: exactly 0 in loco mode (the hard gate).
+    actor: the actor's value (TaskModeCommand.kick_value).
 
     ``noise`` adds uniform noise in [-noise, noise] before the gate, so loco
     mode stays exactly 0 (mjlab's own noise would be added after the term,
@@ -529,7 +554,7 @@ def gated_kick_obs(
     run uses the random numbers the walk environment uses.
     """
     mode = _mode(env, command_name)
-    value = mode.kick_value(name)
+    value = mode.kick_value(name, actor=actor)
     if noise > 0.0 and bool(mode.is_kick.any()):
         value = value + torch.empty_like(value).uniform_(-noise, noise)
     return value * mode.is_kick.float().unsqueeze(1)

@@ -9,7 +9,8 @@
   Booster-K1-Kick-Aim          aim (paper Stage 3): shooting rewards, from a
                                Stage 2 kick (default policies/k1_kick.pt)
   Booster-K1-Kick-Match        the aimed kick for matches: robot randomization,
-                               aim +-30 deg, from policies/k1_kick_aim.pt; run
+                               half the kicks blind, aim +-30 deg, from
+                               policies/k1_kick_aim.pt; run
                                with K1_BALL_SIZE=3 (the league's ball)
 
 Files
@@ -141,10 +142,13 @@ register_mjlab_task(
 
 
 # Match kick: Aim from the aimed kick, with the robot randomized for
-# sim-to-real (env_cfg.add_robot_dr), the ball randomized, aim +-30 deg and
+# sim-to-real (env_cfg.add_robot_dr), half the kicks blind, the ball randomized, aim +-30 deg and
 # the shooting terms at full weight from the start (the start policy already
 # aims). The ball size comes from $K1_BALL_SIZE (ball.py); train with 3.
 MATCH_AIM_RANGE = math.radians(30.0)
+# Half the kicks blind (kick.TaskModeCommandCfg.blind_probability): the robot
+# has no ball perception yet, and the kick must work both with and without it.
+MATCH_BLIND_PROBABILITY = 0.5
 _match_clip = str(policy_clip(match_start_checkpoint()))
 register_mjlab_task(
     task_id="Booster-K1-Kick-Match",
@@ -155,6 +159,7 @@ register_mjlab_task(
         ball_dr=True,
         robot_dr=True,
         aim_range=MATCH_AIM_RANGE,
+        blind_probability=MATCH_BLIND_PROBABILITY,
     ),
     play_env_cfg=make_k1_kick_env_cfg(play=True, kick_probability=1.0, shooting_ramp_steps=0,
                                       clip_file=_match_clip, aim_range=MATCH_AIM_RANGE),

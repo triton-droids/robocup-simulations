@@ -382,6 +382,7 @@ def make_k1_kick_env_cfg(
     clip_file: str | None = None,
     robot_dr: bool = False,
     aim_range: float | None = None,
+    blind_probability: float = 0.0,
 ):
     """The walk environment plus a ball, a task mode with its kick clip, and
     the gated kick observations, rewards and terminations (kick.py).
@@ -418,6 +419,9 @@ def make_k1_kick_env_cfg(
     trunk mass and COM, encoder bias, foot-floor friction (feet get contact
     priority so it takes effect), and small pushes. aim_range: the kick
     aim's range in radians, +-aim_range (kick.TaskModeCommandCfg.aim_range).
+    blind_probability: the share of kicks whose actor is told the ball lies
+    at the clip's nominal spot instead of where it is
+    (kick.TaskModeCommandCfg.blind_probability): the kick with no perception.
 
     shooting_ramp_steps: the paper's Stage 3. Adds the shooting terms
     ("kick_shoot_*", kick_rewards.SHOOTING_TERMS), gated to kick mode, their
@@ -452,6 +456,7 @@ def make_k1_kick_env_cfg(
         cfg.commands["task"].clip_file = str(clip_file)
     if aim_range is not None:
         cfg.commands["task"].aim_range = aim_range
+    cfg.commands["task"].blind_probability = blind_probability
     if robot_dr:
         add_robot_dr(cfg)
     if walk_before_kick_s is not None:
@@ -500,11 +505,11 @@ def make_k1_kick_env_cfg(
     # The noise is added inside the term, before the gate (kick.py).
     actor_noise = {} if play else {"ball_pos_b": BALL_POS_NOISE}
 
-    def group(terms, noise):
+    def group(terms, noise, actor=False):
         return ObservationGroupCfg(
             terms={
                 name: ObservationTermCfg(
-                    func=gated_kick_obs, params={"name": name, "noise": noise.get(name, 0.0)}
+                    func=gated_kick_obs, params={"name": name, "noise": noise.get(name, 0.0), "actor": actor}
                 )
                 for name, _ in terms
             },
@@ -512,7 +517,7 @@ def make_k1_kick_env_cfg(
             enable_corruption=False,
         )
 
-    cfg.observations["actor_kick"] = group(KICK_ACTOR_TERMS, actor_noise)
+    cfg.observations["actor_kick"] = group(KICK_ACTOR_TERMS, actor_noise, actor=True)
     cfg.observations["critic_kick"] = group(KICK_ACTOR_TERMS + KICK_CRITIC_EXTRA_TERMS, {})
     cfg.observations["mode"] = ObservationGroupCfg(
         terms={"task_mode": ObservationTermCfg(func=task_mode)},

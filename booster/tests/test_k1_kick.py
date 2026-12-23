@@ -28,7 +28,10 @@ What must hold, and why:
 - Match kick: robot_dr draws joint friction, foot friction (feet win the
   contact, so it takes effect), trunk mass, PD gains and actuator delay in
   their ranges, and aim_range widens the aim; without robot_dr the robot is
-  nominal. KickMatchPPO starts from k1_kick_aim.pt. K1_BALL_SIZE picks the
+  nominal. A blind kick's actor sees the clip's nominal ball spot from the
+  clip's reference root, unmoved when the real ball moves, while the critic
+  sees the real ball; seen kicks are unchanged. KickMatchPPO starts from
+  k1_kick_aim.pt. K1_BALL_SIZE picks the
   ball (size 1 by default) and rejects other sizes.
 - Stance gate: the re-step command follows its schedule; a robot standing
   in its default pose is within tolerance of the clip's first stance; a
@@ -564,6 +567,51 @@ class MatchTest(unittest.TestCase):
                 self.assertTrue(torch.equal(actor.state_dict()[key], value), key)
             for key, value in saved["critic_state_dict"].items():
                 self.assertTrue(torch.equal(critic.state_dict()[key], value), key)
+        finally:
+            env.close()
+
+    def test_blind_kick_sees_the_nominal_spot(self):
+        from mjlab.utils.lab_api.math import quat_apply_inverse
+
+        env = make_env(num_envs=16, blind_probability=1.0)
+        try:
+            cfg = env.cfg.observations
+            self.assertTrue(cfg["actor_kick"].terms["ball_pos_b"].params["actor"])
+            self.assertFalse(cfg["critic_kick"].terms["ball_pos_b"].params["actor"])
+            env.reset()
+            task = env.command_manager.get_term("task")
+            self.assertTrue(task.blind.all())
+            true_ball = task.ball_position()
+            offset = (true_ball - task.blind_ball_w)[:, :2]
+            # The placement noise (+-0.1 m in x and y of the heading frame), nothing else.
+            self.assertTrue((offset.norm(dim=1) <= 0.1 * math.sqrt(2) + 1e-5).all())
+            self.assertGreater(offset.abs().max().item(), 0.0)
+            torch.testing.assert_close(true_ball[:, 2], task.blind_ball_w[:, 2])
+            expected = quat_apply_inverse(task.ref_body_quat_w()[:, 0],
+                                          task.blind_ball_w - task.ref_body_pos_w()[:, 0])
+            torch.testing.assert_close(task.kick_value("ball_pos_b", actor=True), expected)
+            critic = task.kick_value("ball_pos_b")
+            self.assertGreater((critic - expected).abs().max().item(), 1e-3)
+            # The real ball moves; the blind actor's ball does not.
+            ball = env.scene["ball"]
+            pos = ball.data.root_link_pos_w.clone()
+            pos[:, 0] += 1.0
+            ball.write_root_state_to_sim(torch.cat([pos, ball.data.root_link_quat_w, torch.zeros(len(pos), 6)], dim=1))
+            env.sim.forward()
+            torch.testing.assert_close(task.kick_value("ball_pos_b", actor=True), expected)
+            self.assertGreater((task.kick_value("ball_pos_b") - critic).abs().max().item(), 0.5)
+        finally:
+            env.close()
+
+    def test_blind_share_and_seen_kicks_unchanged(self):
+        env = make_env(num_envs=64, blind_probability=0.5)
+        try:
+            env.reset()
+            task = env.command_manager.get_term("task")
+            self.assertTrue(10 < int(task.blind.sum()) < 54)
+            seen = ~task.blind
+            torch.testing.assert_close(task.kick_value("ball_pos_b", actor=True)[seen],
+                                       task.kick_value("ball_pos_b")[seen])
         finally:
             env.close()
 

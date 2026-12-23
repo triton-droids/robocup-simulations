@@ -286,6 +286,12 @@ The aimed kick, trained further for the real robot and the real ball. It starts 
 - The aim range: ±30° (the aimed kick used ±15°).
 - The shooting rewards: at full weight from the start, with no ramp.
 - The ball: randomized as in walk, stop, kick (`ball_dr`).
+- Blind kicks: half of all kicks (`blind_probability` in `k1_mjlab/kick.py`).
+  - The actor is told the ball lies at the clip's nominal spot, relative to the clip's
+    reference root: no placement error, and it never moves.
+  - That is what the robot can compute with no perception and no state estimate.
+  - The critic sees the real ball.
+  - Our kick without this training falls after nearly every blind kick (`kick_benchmark.py`).
 - The robot: randomized by `add_robot_dr` in `k1_mjlab/env_cfg.py`; the constants are there.
   - Actuator delay of 0–20 ms.
   - Joint friction that brackets the per-joint values fitted on the gantry chirp (the MJCF has none).
@@ -309,7 +315,8 @@ antioch service exec --no-tty -- bash -c 'cd /workspace/project && export PYTHON
 antioch service cp sim:/workspace/project/logs/rsl_rl/k1_kick_match/<run> runs/antioch/k1_kick_match/<run>
 ```
 
-Check the result on the size 3 ball, with the run's last `model_*.pt`. A training
+Compare it with B-Human's kick in `kick_benchmark.py` (below), seen and blind. For a quick look
+on the size 3 ball, use `check_kick` with the run's last `model_*.pt`. A training
 checkpoint doesn't name its clip, so pass the clip with `K1_KICK_CLIP`. Without it,
 `check_kick` plays the wrong reference motion.
 
@@ -405,6 +412,60 @@ PYTHONPATH=booster mjlab/.venv/bin/python -m k1_mjlab.scripts.kick_table --polic
 PYTHONPATH=booster mjlab/.venv/bin/python -m k1_mjlab.scripts.kick_table --sim mujoco --ball \
     --stance-gate --out runs/kick_table/k1_kick_mujoco_ball
 ```
+
+### Kick benchmark: theirs against ours under the same conditions
+
+`kick_table` gives each kick its own setup, so its rows don't compare the two kicks:
+- B-Human's ball appears 0.5 m away and their network walks up to it.
+- Ours gets the ball placed exactly at its strike point, aims straight, on nominal physics.
+
+`kick_benchmark.py` runs every policy on the same trials. Each trial is drawn from the
+seed: the same placement error, walk time and physics sample for every policy. The grid:
+
+| Condition | Values |
+|---|---|
+| Ball | size 3, size 4 |
+| Start | standing; walking 0.5 m/s, then stopped for 1 s |
+| Aim | 0, ±15°, ±30° |
+| Placement error | ±10 cm in x and y, from each kick's own spot |
+| Physics | nominal; randomized as `Booster-K1-Kick-Match` trains (sysid joint friction, 0–20 ms delay, gains, foot friction, trunk mass and COM, ball) |
+
+Both kicks get the same model and the ankle linkage. Each kick runs in two modes:
+
+| Mode | What the kick is told about the ball |
+|---|---|
+| seen | the true ball, every step: perfect perception |
+| blind | the nominal spot, whatever the real ball does |
+
+Blind is B-Human's kick as deployed today: `k1_bhuman_kick` tells it the ball lies at
+(0.25, −0.05) m for 1 s. For ours, blind is the clip's nominal spot seen from the clip's
+reference root, which `Booster-K1-Kick-Match` trains on half the time.
+
+The scores:
+- no fall
+- hit
+- on target: aim error ≤ 10° and ball travel ≥ 1 m
+- ball speed
+- aim error
+- ball travel
+- time to hit
+
+A trial whose ball is placed touching the robot is left out of the scores.
+The file's docstring has the details.
+
+```bash
+PYTHONPATH=booster mjlab/.venv/bin/python booster/kick_benchmark.py --out runs/kick_benchmark/v1
+PYTHONPATH=booster mjlab/.venv/bin/python booster/kick_benchmark.py --policies bhuman ours \
+    --checkpoint booster/policies/k1_kick_aim.pt runs/antioch/k1_kick_match/<run>/model_<last>.pt \
+    --out runs/kick_benchmark/match_v1
+```
+
+It writes `trials.jsonl`, `summary.json` and `summary.md` (overall, then by ball size, start,
+aim and physics). The default grid is 400 trials for each policy, about 25 min on 8 workers;
+`--runs` sets the trials per cell.
+
+A training checkpoint (`model_*.pt`) doesn't name its clip. Set
+`K1_KICK_CLIP=kick_R_p000_t01_swing15` for one from `Booster-K1-Kick-Match`.
 
 ## Rehearse a deployment in MuJoCo
 
