@@ -9,6 +9,7 @@ randomization, should kick as it does in kick_benchmark.py.
     ... --noise --dr                                            # training conditions
     ... --plus                                                  # Booster-K1-BKick-Plus conditions
     ... --rolling                                               # Booster-K1-BKick-Rolling conditions
+    ... --dribble                                               # every request a dribble: how it dribbles
 """
 
 from __future__ import annotations
@@ -45,12 +46,13 @@ def load_actor(checkpoint) -> torch.nn.Sequential:
 
 
 def run(checkpoint, num_envs: int, steps: int, noise: bool, dr: bool, final: bool, device: str, seed: int,
-        plus: bool = False, rolling: bool = False) -> dict:
+        plus: bool = False, rolling: bool = False, dribble: float = 0.0) -> dict:
     from mjlab.envs import ManagerBasedRlEnv
 
     from k1_mjlab.bkick_cfg import make_bkick_env_cfg
 
-    cfg = make_bkick_env_cfg(final=final, dr=dr, noise=noise, record=True, plus=plus, rolling=rolling)
+    cfg = make_bkick_env_cfg(final=final, dr=dr, noise=noise, record=True, plus=plus, rolling=rolling,
+                             dribble=dribble)
     cfg.scene.num_envs = num_envs
     cfg.seed = seed
     env = ManagerBasedRlEnv(cfg, device=device)
@@ -73,7 +75,9 @@ def run(checkpoint, num_envs: int, steps: int, noise: bool, dr: bool, final: boo
     normal = [k for k in full if not k["strong"]]
     moving = np.array([k["ball_speed_before"] > ROLLING_KICK_SPEED for k in full], dtype=bool)
     seconds = steps * num_envs * env.step_dt
-    return {
+    t = term.dribble_totals
+    dribbled = t["steps"] > 0
+    result = {
         "checkpoint": str(checkpoint), "envs": num_envs, "steps": steps, "noise": noise, "dr": dr, "plus": plus, "rolling": rolling,
         "falls_per_minute": 60 * falls / seconds,
         "kicks_per_minute": 60 * len(kicks) / seconds,
@@ -94,6 +98,21 @@ def run(checkpoint, num_envs: int, steps: int, noise: bool, dr: bool, final: boo
         "steps_to_kick_median": float(np.median([k["steps"] for k in full])) - 20 if full else None,
         "reward_per_step": reward / steps,
     }
+    if dribble > 0:
+        # Counted from a ball's first touch to the end of its dribble.
+        result.update({
+            "dribble": dribble,
+            "dribble_seconds": t["steps"] * env.step_dt,
+            "dribble_balls": int(t["balls"]),
+            "dribble_never_touched": t["untouched"] / t["balls"] if t["balls"] else None,
+            "dribble_lost_per_minute": 60 * t["lost"] / (t["steps"] * env.step_dt) if dribbled else None,
+            "dribble_ball_within_1.2m": t["near_steps"] / t["steps"] if dribbled else None,
+            "dribble_speed_along_request": t["along_speed"] / t["steps"] if dribbled else None,
+            "dribble_speed_requested": t["target_speed"] / t["steps"] if dribbled else None,
+            "dribble_velocity_error": t["velocity_error"] / t["steps"] if dribbled else None,
+            "dribble_touches_per_second": t["touches"] / (t["steps"] * env.step_dt) if dribbled else None,
+        })
+    return result
 
 
 def main() -> int:
@@ -107,14 +126,17 @@ def main() -> int:
                    help="Booster-K1-BKick-Plus conditions (implies --noise --dr): our friction and perception")
     p.add_argument("--rolling", action="store_true",
                    help="Booster-K1-BKick-Rolling conditions (implies --plus): a third of the balls roll in")
+    p.add_argument("--dribble", nargs="?", const=1.0, type=float, default=0.0, metavar="SHARE",
+                   help="dribble requests (implies --rolling): every request, or this share (training: 0.6)")
     p.add_argument("--first-stage", action="store_true", help="their first training stage's ball handling")
     p.add_argument("--device", default="cpu")
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--out", help="write the result as JSON here")
     args = p.parse_args()
+    args.rolling = args.rolling or args.dribble > 0
     ours = args.plus or args.rolling
     result = run(args.checkpoint, args.num_envs, args.steps, args.noise or ours, args.dr or ours,
-                 not args.first_stage, args.device, args.seed, ours, args.rolling)
+                 not args.first_stage, args.device, args.seed, ours, args.rolling, args.dribble)
     for key, value in result.items():
         print(f"{key:36s} {value:.3f}" if isinstance(value, float) else f"{key:36s} {value}")
     if args.out:

@@ -19,6 +19,16 @@ What is here:
   bkick_reward, bkick_done, bkick_actor_obs, bkick_critic_obs
                  thin manager terms reading BKickCommand.
 
+Dribble (ours, off unless dribble_probability > 0). A ball can ask for a
+dribble instead of a kick: keep the ball rolling in the requested direction at
+the requested speed (DRIBBLE_SPEED) and stay with it. The request uses the
+kick's inputs (direction, target speed) and sets input 49, which their kick
+never uses, to 1. The ball is not replaced after a touch; the direction and
+speed change every few seconds; after DRIBBLE_SECONDS the ball gets a new
+request, usually without being moved (a kick of the dribbled ball, or another
+dribble). Their walk reward leads the robot behind the ball as for a kick; the
+kick rewards are off and dribble_velocity and dribble_near take their place.
+
 Step order. mjlab computes terminations and rewards before commands; B-Human
 updates the ball state first. So BKickCommand.advance() does the post-physics
 update (kick detection, reward terms) and is called by the first termination
@@ -100,6 +110,14 @@ ROLLING_DISTANCE = (1.0, 2.0)  # m
 ROLLING_SPEED = (0.8, 1.8)  # m/s at the start; rolling friction takes about 0.3 m/s per second
 ROLLING_MISS = 0.4  # m: how far beside the robot the ball is aimed, at most
 ROLLING_KICK_SPEED = 0.3  # m/s before the kick: above it, the kick counts as one of a rolling ball
+DRIBBLE_SPEED = (0.3, 1.0)  # m/s: the requested ball speed
+DRIBBLE_SECONDS = (8.0, 16.0)  # how long one ball is dribbled
+DRIBBLE_HOLD_SECONDS = (3.0, 8.0)  # how long a direction and speed are held
+DRIBBLE_TURN_SIGMA = 1.0  # rad: the change of direction at a new request
+DRIBBLE_REARM = 10  # steps after a touch until the next one is detected
+DRIBBLE_NEAR = (0.7, 1.2)  # m from the feet: full reward within the first, none beyond the second
+DRIBBLE_VELOCITY_SIGMA = 0.15  # (m/s)^2
+DRIBBLE_TARGET_DISTANCE = 50.0  # m: the point the direction aims at
 BALL_BUFFER = 9  # ball positions kept: up to 160 ms old
 BALL_STILL_SPEED = 1e-2  # m/s; theirs 1e-4 (a MuJoCo ball at rest creeps more)
 
@@ -109,8 +127,10 @@ REWARDS = (
     "action_pos_limits", "torque_limits", "feet_slip", "feet_yaw_diff", "feet_yaw_mean", "feet_roll",
     "feet_swing", "feet_distance", "ground_pressure", "gait_phase_factor", "feet_height",
     "ball_kick_velocity", "ball_kick_velocity_strong", "ball_kick_direction", "ball_walk_speed",
-    "ball_walk_target_overshoot", "ball_sole_yaw",
+    "ball_walk_target_overshoot", "ball_sole_yaw", "dribble_velocity", "dribble_near",
 )
+KICK_REWARDS = ("ball_kick_velocity", "ball_kick_velocity_strong", "ball_kick_direction",
+                "ball_walk_target_overshoot", "ball_sole_yaw")  # off while dribbling
 DONES = ("fell", "velocity", "kicks_done", "ball_time_out")
 
 
@@ -296,6 +316,12 @@ class BKickCommandCfg(CommandTermCfg):
     escape_distance: float | None = None
     """A ball not yet kicked and farther than this from the robot (m) is
     replaced, without counting as a kick. None: never (theirs)."""
+    dribble_probability: float = 0.0
+    """Share of requests that are a dribble (module docstring)."""
+    dribble_speed: tuple[float, float] = DRIBBLE_SPEED
+    dribble_keep_ball: float = 0.6
+    """After a dribble the ball stays where it is with this probability and
+    gets a new request (``keep_old_ball`` after a kick)."""
     record: bool = False
     """Keep one dict per finished kick in ``kicks`` (for checks)."""
     resampling_time_range: tuple[float, float] = (1e9, 1e9)  # per episode only
@@ -351,6 +377,14 @@ class BKickCommand(CommandTerm):
         self.ball_fresh, self.env_fresh = z(dtype=torch.bool), z(dtype=torch.bool)
         self.kick_foot_right = z(dtype=torch.bool)
         self.escaped = 0  # balls replaced because they rolled away
+        # dribble
+        self.dribble, self.touched = z(dtype=torch.bool), z(dtype=torch.bool)
+        self.dribble_speed = z()
+        self.dribble_hold, self.dribble_end = z(dtype=torch.long), z(dtype=torch.long)
+        # Sums over all envs, for checks: steps count from a ball's first touch.
+        self.dribble_totals = dict.fromkeys(
+            ("steps", "near_steps", "along_speed", "target_speed", "velocity_error", "touches", "balls",
+             "untouched", "lost"), 0.0)
         # observation of the ball
         self.ball_buffer = z(BALL_BUFFER, 3)  # world positions, newest last
         self.ball_age = z(dtype=torch.long)  # policy steps the observed ball is old
@@ -370,7 +404,8 @@ class BKickCommand(CommandTerm):
         self.done = {name: z(dtype=torch.bool) for name in DONES}
         self.actor_obs, self.privileged_obs = z(ACTOR_DIM), z(PRIVILEGED_DIM)
         for name in ("kicks", "kick_direction_error", "kick_speed_error", "kick_speed", "left_kicks",
-                     "rolling_kicks", "rolling_kick_direction_error", "balls_escaped"):
+                     "rolling_kicks", "rolling_kick_direction_error", "balls_escaped",
+                     "dribble_steps", "dribble_near_steps", "dribble_velocity_error", "dribble_touches"):
             self.metrics[name] = z()
 
         model = env.sim.mj_model
@@ -389,7 +424,7 @@ class BKickCommand(CommandTerm):
         return self._env.action_manager.get_term(self.cfg.action_name)
 
     def target_speed(self) -> torch.Tensor:
-        return torch.sqrt(2 * BALL_DECELERATION * self.range)
+        return torch.where(self.dribble, self.dribble_speed, torch.sqrt(2 * BALL_DECELERATION * self.range))
 
     # --- simulator state --------------------------------------------------------
 
@@ -463,7 +498,14 @@ class BKickCommand(CommandTerm):
         self.strong[env_ids] = torch.rand(n, device=dev) < cfg.strong_probability
         self.allow_deviation[env_ids] = torch.rand(n, device=dev) < cfg.stage.allow_deviation_probability
         self.changed_ball_vel[env_ids] = False
-        new = torch.rand(n, device=dev) > cfg.keep_old_ball if keep_old else torch.ones(n, dtype=torch.bool, device=dev)
+        keep = torch.where(self.dribble[env_ids], cfg.dribble_keep_ball, cfg.keep_old_ball)
+        new = torch.rand(n, device=dev) > keep if keep_old else torch.ones(n, dtype=torch.bool, device=dev)
+        dribble = torch.rand(n, device=dev) < cfg.dribble_probability
+        self.dribble[env_ids] = dribble
+        self.strong[env_ids] &= ~dribble
+        self.allow_deviation[env_ids] &= ~dribble
+        self.touched[env_ids] = False
+        self.dribble_end[env_ids] = (torch.empty(n, device=dev).uniform_(*DRIBBLE_SECONDS) / self._env.step_dt).long()
         self._spawn_ball(env_ids[new])
         self._request(env_ids)
         self.ball_steps[env_ids] = 0
@@ -521,9 +563,10 @@ class BKickCommand(CommandTerm):
         self.last_ball_vel[env_ids, :2] = vel
         self.last_ball_vel[env_ids, 2] = 0.0
 
-    def _request(self, env_ids: torch.Tensor) -> None:
+    def _request(self, env_ids: torch.Tensor, turn: bool = False) -> None:
         """A new kick direction and range for the ball where it is (their
-        _resample_kick_ball)."""
+        _resample_kick_ball). A dribble: a direction, a ball speed and how
+        long they hold; ``turn``: the direction changes from the current one."""
         if len(env_ids) == 0:
             return
         n, dev = len(env_ids), self.device
@@ -532,6 +575,13 @@ class BKickCommand(CommandTerm):
         yaw = yaw_of(root[env_ids, 3:7])
         direction = wrap(yaw + math.pi * (2 * torch.rand(n, device=dev) - 1))
         rng = torch.where(self.strong[env_ids], STRONG_RANGE, uniform_log(n, *NORMAL_RANGE, dev))
+        dribble = self.dribble[env_ids]
+        if turn:
+            direction = wrap(self.global_direction[env_ids] + DRIBBLE_TURN_SIGMA * torch.randn(n, device=dev))
+        rng = torch.where(dribble, DRIBBLE_TARGET_DISTANCE, rng)
+        self.dribble_speed[env_ids] = torch.empty(n, device=dev).uniform_(*self.cfg.dribble_speed)
+        self.dribble_hold[env_ids] = (torch.empty(n, device=dev).uniform_(*DRIBBLE_HOLD_SECONDS)
+                                      / self._env.step_dt).long()
         unit = torch.stack([torch.cos(direction), torch.sin(direction)], dim=1)
         self.target[env_ids] = ball[env_ids, :2] + rng.unsqueeze(1) * unit
         self.range[env_ids] = rng
@@ -586,6 +636,9 @@ class BKickCommand(CommandTerm):
             & (min_dis < radius + 0.05)
         first = kicked_now & (self.kicked_counter == 0)
         self.kick_foot_right = torch.where(first, right, self.kick_foot_right)
+        self.metrics["dribble_touches"] += (first & self.dribble).float()
+        self.dribble_totals["touches"] += float((first & self.dribble).sum())
+        self.touched |= first
         self.kicked_counter += ((self.kicked_counter > 0) | kicked_now).float()
         kicked = self.kicked_counter > 0
         self.pos_at_kick = torch.where(kicked.unsqueeze(1), self.pos_at_kick, ball_pos)
@@ -611,7 +664,7 @@ class BKickCommand(CommandTerm):
                                          torch.where(speed < BALL_STILL_SPEED, self.still_counter + 1, 0.0))
         self.vel_at_kick = torch.where(self.kicked_counter <= 1, speed, torch.maximum(self.vel_at_kick, speed))
         self.vel_before_kick = torch.where(kicked, self.vel_before_kick, speed)
-        slow = (~kicked & (speed > 1.5)).nonzero().flatten()
+        slow = (~kicked & (speed > 1.5) & ~(self.dribble & self.touched)).nonzero().flatten()
         if len(slow):
             factor = 0.97 - 0.2 * (ball_distance[slow] - 2).clamp(min=0.0)
             ball_vel[slow] *= factor.unsqueeze(1)
@@ -667,17 +720,30 @@ class BKickCommand(CommandTerm):
                                           torch.minimum(yaw_ratio, self.sole_yaw_ratio))
 
         # A new request for the same ball while approaching.
-        again = ((self.close < 1.0) & (min_dis < 0.5) & (min_dis > 0.25) & ~kicked
+        again = ((self.close < 1.0) & (min_dis < 0.5) & (min_dis > 0.25) & ~kicked & ~self.dribble
                  & (torch.rand(n, device=dev) < st.reset_ball_request)).nonzero().flatten()
         if len(again):
             self._request(again)
             self.request_changed[again] = 0
             kicked = self.kicked_counter > 0
             direction = self.direction
+        # A dribble's direction and speed change when their time is up.
+        self.dribble_hold -= 1
+        turn = (self.dribble & (self.dribble_hold <= 0) & ~kicked).nonzero().flatten()
+        if len(turn):
+            self._request(turn, turn=True)
+            self.request_changed[turn] = 0
+            direction = self.direction
 
         self._update_odometry(k)
         self._terminations(k, min_dis, kicked)
         self._rewards(k, act, kicked, direction, speed, dt)
+        # A dribbled ball stays: the touch is over after DRIBBLE_REARM steps
+        # and the next one is detected.
+        rearm = self.dribble & (self.kicked_counter >= DRIBBLE_REARM)
+        self.kicked_counter[rearm] = 0
+        self.still_counter[rearm] = 0
+        self.freeze &= ~rearm
 
     def _update_odometry(self, k: dict[str, torch.Tensor]) -> None:
         """How far the robot's step odometry moved in the last 10 steps: the
@@ -701,27 +767,35 @@ class BKickCommand(CommandTerm):
         self.done["fell"] = self.terminate_counter > TERMINATE_STEPS
         self.done["velocity"] = k["root_vel"].square().sum(dim=1) > TERMINATE_VELOCITY
 
-        reset_ball = self.kicked_counter >= TIME_AFTER_KICK
+        dribble = self.dribble
+        reset_ball = (self.kicked_counter >= TIME_AFTER_KICK) & ~dribble
         probability = torch.full((n,), st.random_ball_reset[0], device=dev)
         probability[self.allow_deviation] = st.random_ball_reset[1]
         probability[self.allow_deviation & self.strong] = st.random_ball_reset[2]
         more_kicks = self.ball_reset_counter < KICKS_PER_EPISODE
-        reset_ball |= ((torch.rand(n, device=dev) < probability) & more_kicks
+        reset_ball |= ((torch.rand(n, device=dev) < probability) & more_kicks & ~dribble
                        & (((self.close < 1.0) & (min_dis < SOLE_CORNERS[0][0] + cfg.ball_radius))
                           | (self.kicked_counter > 1)))
-        reset_ball |= (more_kicks & (min_dis > 0.3) & (min_dis < 0.5)
+        reset_ball |= (more_kicks & (min_dis > 0.3) & (min_dis < 0.5) & ~dribble
                        & (torch.rand(n, device=dev) < st.random_ball_distance_reset))
         if cfg.escape_distance is not None:
             away = torch.linalg.norm(k["ball_pos"][:, :2] - k["root_pos"][:, :2], dim=1) > cfg.escape_distance
             escaped = away & ~kicked & ~reset_ball
             self.metrics["balls_escaped"] += escaped.float()
             self.escaped += int(escaped.sum())
+            self.dribble_totals["lost"] += float((escaped & dribble & self.touched).sum())
             reset_ball |= escaped
+        # A dribble ends after its time and counts as one of the episode's kicks.
+        ended = dribble & (self.ball_steps >= self.dribble_end) & ~reset_ball
+        self.dribble_totals["balls"] += float(ended.sum())
+        self.dribble_totals["untouched"] += float((ended & ~self.touched).sum())
+        reset_ball |= ended
+        kicked = (kicked & ~dribble) | ended
         self.ball_reset_counter += (reset_ball & kicked).long()
         self.done["kicks_done"] = (self.ball_reset_counter > KICKS_PER_EPISODE) & reset_ball
         self.done["ball_time_out"] = self.ball_steps > BALL_EPISODE_STEPS
         self.reset_ball = reset_ball
-        self._record_kicks((reset_ball & kicked).nonzero().flatten(), k)
+        self._record_kicks((reset_ball & kicked & ~dribble).nonzero().flatten(), k)
 
     def _record_kicks(self, env_ids: torch.Tensor, k) -> None:
         """Statistics of the kicks that end now (their ball is replaced)."""
@@ -826,6 +900,36 @@ class BKickCommand(CommandTerm):
                                            * (1.0 - ((speed - 0.3) / 0.7).clamp(0.0, 1.0)) * (~kicked).float())
         r["ball_sole_yaw"] = inside * self.sole_yaw_ratio * (d > 0).float()
         r["ball_walk_speed"] = self._walk_speed_reward(k, d, direction)
+        self._dribble_rewards(k)
+
+    def _dribble_rewards(self, k) -> None:
+        """dribble_velocity: the ball's velocity against the requested one, 0
+        for a ball at rest, 1 on the request, negative the wrong way; only
+        while the ball is near the feet. dribble_near: the ball is near."""
+        r, dribble = self.rew, self.dribble
+        unit = torch.stack([torch.cos(self.global_direction), torch.sin(self.global_direction)], dim=1)
+        vel = k["ball_vel"][:, :2]
+        wanted = self.dribble_speed
+        error = torch.linalg.norm(vel - wanted.unsqueeze(1) * unit, dim=1)
+        at_rest = torch.exp(-torch.square(wanted) / DRIBBLE_VELOCITY_SIGMA)
+        track = ((torch.exp(-torch.square(error) / DRIBBLE_VELOCITY_SIGMA) - at_rest) / (1.0 - at_rest)).clamp(min=-1.0)
+        distance = torch.linalg.norm(k["ball_pos"][:, :2] - k["origin"][:, :2], dim=1)
+        near = 1.0 - ((distance - DRIBBLE_NEAR[0]) / (DRIBBLE_NEAR[1] - DRIBBLE_NEAR[0])).clamp(0.0, 1.0)
+        r["dribble_velocity"] = track * near * dribble.float()
+        r["dribble_near"] = near * dribble.float()
+        for name in KICK_REWARDS:
+            r[name] = torch.where(dribble, 0.0, r[name])
+        active = (dribble & self.touched).float()
+        within = active * (distance < DRIBBLE_NEAR[1]).float()
+        self.metrics["dribble_steps"] += active
+        self.metrics["dribble_near_steps"] += within
+        self.metrics["dribble_velocity_error"] += active * error
+        t = self.dribble_totals
+        t["steps"] += float(active.sum())
+        t["near_steps"] += float(within.sum())
+        t["along_speed"] += float((active * (vel * unit).sum(dim=1)).sum())
+        t["target_speed"] += float((active * wanted).sum())
+        t["velocity_error"] += float((active * error).sum())
 
     def _walk_target(self, k, direction) -> torch.Tensor:
         """Where to walk (trunk-yaw frame): the kick pose, a little to one
@@ -930,7 +1034,8 @@ class BKickCommand(CommandTerm):
             gravity, gyro, clip(ball) * BALL_FACTOR, (direction / math.pi).unsqueeze(1),
             torch.cos(phase).unsqueeze(1), torch.sin(phase).unsqueeze(1),
             q, qd * VEL_FACTOR, act.clipped,
-            self.strong.float().unsqueeze(1), zero, self.allow_deviation.float().unsqueeze(1),
+            self.strong.float().unsqueeze(1), self.dribble.float().unsqueeze(1),
+            self.allow_deviation.float().unsqueeze(1),
             clip(ball_vel) * BALL_FACTOR, zero,
             torch.sin(direction).unsqueeze(1), torch.cos(direction).unsqueeze(1),
             (target_speed * BALL_FACTOR).unsqueeze(1), clip(last_ball) * BALL_FACTOR,

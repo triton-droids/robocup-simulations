@@ -429,6 +429,7 @@ environment; the file's header lists what differs here.
 | `Booster-K1-BKick` | `policies/bhuman/K1_kick_inner.pth`, their trained kick | the last stage of their staged training |
 | `Booster-K1-BKick-Plus` | the same | the same, with our measured joint friction, our perception (ball sampled at 20-30 Hz, 0-100 ms late) and rolling balls from any side |
 | `Booster-K1-BKick-Rolling` | the same | Plus, and a third of the balls roll in toward the robot at 0.8-1.8 m/s from 1-2 m, to be kicked while moving |
+| `Booster-K1-BKick-Dribble` | the same; meant to start from a run of ours (`K1_BKICK_INIT`) | Rolling, and 60 % of the requests are a dribble: keep the ball rolling in a direction at 0.3-1.0 m/s and stay with it. The rest are kicks, often of the ball just dribbled |
 | `Booster-K1-BKick-From-Walk` | `policies/bhuman/K1_walk_start_for_kick.pth`, their walk | their first stage; the stages between are not automated |
 
 Check a policy (default: B-Human's own, the parity check of the port):
@@ -443,6 +444,16 @@ It prints falls and kicks per minute, the direction error of the kicks, the spee
 the speed error of the others and the share of right-foot kicks; kicks of a ball that was rolling
 (over 0.3 m/s before the kick) are also scored on their own. `--plus` and `--rolling` score under
 those tasks' conditions.
+
+A dribble request uses the kick's inputs: the direction, the target speed input (now the ball speed
+to hold) and input 49 set to 1, which their kick never uses. So one network kicks and dribbles, and
+a run of the kick tasks is a valid start. The ball is not replaced after a touch, the direction and
+speed change every 3-8 s, and after 8-16 s the ball gets a new request. `check_bkick --dribble`
+makes every request a dribble and prints, from each ball's first touch on: the share of time the
+ball is within 1.2 m of the feet, the ball's mean speed along the requested direction next to the
+requested speed, the mean velocity error, touches per second and balls lost per minute.
+`--dribble 0.6` scores the task's own mix, kicks included. On the robot, input 49 and a held
+direction and speed still have to be sent by the deployment code.
 
 Train (Antioch, as for the match kick; `K1_BALL_SIZE` picks the ball, default size 3; we simulate
 size 4):
@@ -469,6 +480,9 @@ antioch service exec --no-tty -- bash -c 'cd /workspace/project && export PYTHON
 ```
 
 The log's line `[bkick] training starts from ...` names the checkpoint that was used.
+
+The dribble run is the same command with `Booster-K1-BKick-Dribble`, the Rolling result as
+`K1_BKICK_INIT` and its own run name; its logs go to `logs/rsl_rl/k1_bkick_dribble/`.
 
 Score the result under the same conditions, next to B-Human's own kick (the default checkpoint):
 

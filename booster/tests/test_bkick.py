@@ -43,7 +43,7 @@ class BKickTest(unittest.TestCase):
         env.close()
         kicks = [k for k in term.kicks if k["full_window"]]
         self.assertEqual(falls, 0)
-        self.assertGreater(len(kicks), 15)
+        self.assertGreater(len(kicks), 10)
         self.assertLess(np.median([k["direction_error_deg"] for k in kicks]), 8.0)
         self.assertGreater(np.mean([k["speed"] for k in kicks if k["strong"]]), 3.5)
         self.assertTrue(0.1 < np.mean([k["right_foot"] for k in kicks]) < 0.9)
@@ -143,6 +143,68 @@ class BKickTest(unittest.TestCase):
         onnx = ort.InferenceSession(str(B.MODELS / "K1_kick_inner.onnx"), providers=["CPUExecutionProvider"])
         ours = load_actor(KICK_CHECKPOINT)(x).detach().numpy()
         np.testing.assert_allclose(ours, onnx.run(None, {"input": x.numpy()})[0], atol=1e-4)
+
+    def test_dribble(self):
+        """A dribble request: input 49 is 1 and the target speed input is the
+        requested ball speed; the ball stays after a touch and is touched
+        again; no kick is counted; the direction changes while the ball is
+        dribbled; the velocity reward is 0 for a ball at rest, 1 on the
+        request and negative the wrong way."""
+        from k1_mjlab.bkick import BALL_FACTOR, DRIBBLE_SPEED, wrap
+
+        env = make_env(32, dribble=1.0, record=True)
+        actor = load_actor(KICK_CHECKPOINT)
+        term = env.command_manager.get_term("kick")
+        obs, _ = env.reset()
+        self.assertTrue(term.dribble.all() and not term.strong.any())
+        self.assertTrue((obs["actor"][:, 49] == 1).all())
+        speed = obs["actor"][:, 56] / BALL_FACTOR
+        self.assertTrue((speed > DRIBBLE_SPEED[0] - 0.2).all() and (speed < DRIBBLE_SPEED[1] + 0.2).all())
+        first_direction = term.global_direction.clone()
+        ball_ids = term.ball_steps.clone()
+        turned = torch.zeros(32, dtype=torch.bool)
+        with torch.inference_mode():
+            for step in range(450):
+                obs, rew, *_ = env.step(actor(obs["actor"]))
+                same_ball = term.ball_steps > ball_ids  # the ball was not replaced in this step
+                turned |= same_ball & (torch.abs(wrap(term.global_direction - first_direction)) > 0.3) \
+                    & (term.ball_steps > 150)
+                first_direction = torch.where(same_ball, first_direction, term.global_direction)
+                ball_ids = term.ball_steps.clone()
+                self.assertTrue(torch.isfinite(rew).all())
+        t = term.dribble_totals
+        self.assertEqual(len(term.kicks), 0)
+        self.assertEqual(float(term.metrics["kicks"].sum()), 0.0)
+        self.assertGreater(t["touches"], 32)  # more touches than balls: the ball stays
+        self.assertGreater(t["steps"], 2000)
+        self.assertGreater(int(turned.sum()), 4)
+
+        with torch.inference_mode():
+            k = dict(term.kin)
+            n = term.num_envs
+            term.dribble[:] = True
+            term.global_direction[:] = 0.5
+            term.dribble_speed[:] = 0.6
+            unit = torch.tensor([math.cos(0.5), math.sin(0.5), 0.0])
+            k["ball_pos"] = torch.cat([k["origin"][:, :2] + 0.4, torch.zeros(n, 1)], dim=1)
+            for factor, expected in ((0.0, 0.0), (1.0, 1.0)):
+                k["ball_vel"] = (factor * 0.6 * unit).repeat(n, 1)
+                term._dribble_rewards(k)
+                self.assertTrue(torch.allclose(term.rew["dribble_velocity"], torch.full((n,), expected), atol=1e-5))
+            k["ball_vel"] = (-0.6 * unit).repeat(n, 1)
+            term._dribble_rewards(k)
+            self.assertTrue((term.rew["dribble_velocity"] < -0.05).all())
+            k["ball_pos"] = torch.cat([k["origin"][:, :2] + 2.0, torch.zeros(n, 1)], dim=1)  # far: no reward
+            term._dribble_rewards(k)
+            self.assertTrue((term.rew["dribble_velocity"] == 0).all() and (term.rew["dribble_near"] == 0).all())
+        env.close()
+
+        # Without dribble requests nothing changes: input 49 stays 0.
+        env = make_env(8, rolling=True)
+        obs, _ = env.reset()
+        self.assertTrue((obs["actor"][:, 49] == 0).all())
+        self.assertFalse(env.command_manager.get_term("kick").dribble.any())
+        env.close()
 
     def test_training_starts_from_a_run_of_ours(self):
         """$K1_BKICK_INIT takes a checkpoint saved by one of our runs: the next

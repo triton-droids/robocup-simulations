@@ -29,6 +29,10 @@ With ``rolling`` (task Booster-K1-BKick-Rolling), plus and:
     enough to be kicked while they move (passes, a ball in play); their
     moving balls are mostly at rest by the time they are kicked. A ball that
     rolls ESCAPE_DISTANCE away unkicked is replaced.
+With ``dribble`` (task Booster-K1-BKick-Dribble), rolling and:
+  - DRIBBLE_PROBABILITY of the requests are a dribble: keep the ball rolling
+    in a direction at 0.3-1.0 m/s and stay with it (bkick.py, "Dribble");
+    the others are kicks as before, often of the ball just dribbled.
 Not in yet: turf, the motors' torque-speed curve.
 """
 
@@ -109,6 +113,8 @@ BALL_MASS_SCALE = (0.97, 1.03)  # +-10 g
 BALL_ROLLING_FRICTION_SCALE = (0.7, 1.3)
 ROLLING_BALL_PROBABILITY = 0.35
 ESCAPE_DISTANCE = 3.0  # m
+DRIBBLE_PROBABILITY = 0.6  # of the requests; the rest are kicks, so the kick stays
+DRIBBLE_REWARD_WEIGHTS = {"dribble_velocity": 1.5, "dribble_near": 0.25}  # per step
 PERCEPTION_DELAY_MS = (0.0, 100.0)
 PERCEPTION_RATE_HZ = (20.0, 30.0)
 PUSH_INTERVAL_S = (3.0, 3.0)
@@ -191,13 +197,17 @@ def add_bkick_dr(cfg: ManagerBasedRlEnvCfg, measured_friction: bool = False) -> 
 
 
 def make_bkick_env_cfg(play: bool = False, final: bool = True, dr: bool = True, noise: bool = True,
-                       record: bool = False, plus: bool = False, rolling: bool = False) -> ManagerBasedRlEnvCfg:
+                       record: bool = False, plus: bool = False, rolling: bool = False,
+                       dribble: float | bool = False) -> ManagerBasedRlEnvCfg:
     """final: the last stage of their staged training (tight direction reward,
     frequent ball resets and re-requests, inside-foot kicks), for training on
     from their trained kick; False: the first stage (K1_Ball.yaml as
     published), for training from their walk. play: one env, no randomization,
     no noise. plus: our friction, perception and ball motion; rolling: plus,
-    and balls that roll in (module docstring)."""
+    and balls that roll in (module docstring). dribble: rolling, and this
+    share of the requests (True: DRIBBLE_PROBABILITY) are a dribble (bkick.py)."""
+    dribble = DRIBBLE_PROBABILITY if dribble is True else float(dribble)
+    rolling = rolling or dribble > 0
     plus = plus or rolling
     if play:
         dr = noise = False
@@ -219,7 +229,7 @@ def make_bkick_env_cfg(play: bool = False, final: bool = True, dr: bool = True, 
         ball_radius=BALL_RADIUS, stage=FINAL_STAGE if final else BKickStage(), noise=noise, record=record,
         perception_delay_ms=PERCEPTION_DELAY_MS if plus else None, perception_rate_hz=PERCEPTION_RATE_HZ,
         fix_ball_motion=plus, rolling_ball_probability=ROLLING_BALL_PROBABILITY if rolling else 0.0,
-        escape_distance=ESCAPE_DISTANCE if rolling else None)}
+        escape_distance=ESCAPE_DISTANCE if rolling else None, dribble_probability=dribble)}
     cfg.observations = {
         "actor": ObservationGroupCfg(terms={"bhuman": ObservationTermCfg(func=bkick_actor_obs)},
                                      concatenate_terms=True, enable_corruption=False),
@@ -228,6 +238,8 @@ def make_bkick_env_cfg(play: bool = False, final: bool = True, dr: bool = True, 
                                       concatenate_terms=True, enable_corruption=False),
     }
     weights = FINAL_REWARD_WEIGHTS if final else REWARD_WEIGHTS
+    if dribble > 0:
+        weights = {**weights, **DRIBBLE_REWARD_WEIGHTS}
     cfg.rewards = {name: RewardTermCfg(func=bkick_reward, weight=w, params={"name": name})
                    for name, w in weights.items()}
     cfg.rewards["collision"] = RewardTermCfg(

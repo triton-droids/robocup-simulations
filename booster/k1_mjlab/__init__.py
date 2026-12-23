@@ -20,6 +20,9 @@
                                rolling balls from any side
   Booster-K1-BKick-Rolling     Plus, and a third of the balls roll in toward
                                the robot (kicks of a moving ball)
+  Booster-K1-BKick-Dribble     Rolling, and most requests are a dribble: keep
+                               the ball rolling in a direction at a speed;
+                               start it from a run of ours (K1_BKICK_INIT)
   Booster-K1-BKick-From-Walk   the same, first stage of their training, from
                                their walk
 
@@ -213,4 +216,12 @@ register_mjlab_task(
     env_cfg=make_bkick_env_cfg(rolling=True),
     play_env_cfg=make_bkick_env_cfg(play=True, rolling=True),
     rl_cfg=make_bkick_rl_cfg("kick", experiment="k1_bkick_rolling"),
+)
+
+# Rolling, with dribble requests next to the kicks: one policy for both.
+register_mjlab_task(
+    task_id="Booster-K1-BKick-Dribble",
+    env_cfg=make_bkick_env_cfg(dribble=True),
+    play_env_cfg=make_bkick_env_cfg(play=True, dribble=True),
+    rl_cfg=make_bkick_rl_cfg("kick", experiment="k1_bkick_dribble"),
 )
