@@ -905,32 +905,57 @@ def test_head_only_reaches_the_sdk_with_rotate_head_only():
         rclpy.shutdown()
 
 
-def test_native_odom_tf_is_rate_limited_before_decoding():
+@pytest.mark.parametrize('rate,low,high', [(50.0, 35, 55), (0.0, 250, 450)])
+def test_native_odom_tf_rate(rate, low, high):
+    """At a limited rate a timer takes the newest odometry; the topic does not wake the node."""
+    import threading
+    import time
+
     import rclpy
-    from booster_platform_adapter.adapter_node import BoosterAdapterNode, _RateLimiter
+    from booster_platform_adapter.adapter_node import BoosterAdapterNode
     from booster_sdk_client.sdk_stub import BoosterSdkStub
     from nav_msgs.msg import Odometry
-    from rclpy.serialization import serialize_message
+    from rclpy.executors import SingleThreadedExecutor
+    from rclpy.qos import qos_profile_sensor_data
 
-    limiter = _RateLimiter(50.0)
-    assert sum(limiter.ready(i / 450.0) for i in range(900)) == pytest.approx(100, abs=2)
-    assert limiter.ready(100.0) and not limiter.ready(100.001)  # no burst after a gap
-    assert all(_RateLimiter(0.0).ready(0.0) for _ in range(5))
+    rclpy.init(args=['--ros-args', '-p', 'dry_run:=true', '-p', 'booster_topic_prefix:=/',
+                     '-p', f'odom_tf_max_rate_hz:={rate}'])
+    try:
+        adapter = BoosterAdapterNode(sdk=BoosterSdkStub())
+        source = rclpy.create_node('odom_source')
+        pub = source.create_publisher(Odometry, '/odom', qos_profile_sensor_data)
+        sent, last, stop = [], [0.0], threading.Event()
+        adapter._tf_pub.publish = lambda m: sent.append((m.transforms[0].transform.translation.x, last[0]))
 
-    odom = Odometry()
-    odom.header.frame_id = 'odom'
-    odom.pose.pose.orientation.w = 1.0
-    data = serialize_message(odom)
-    for rate, expected in (('50.0', 1), ('0.0', 5)):
-        rclpy.init(args=['--ros-args', '-p', 'dry_run:=true', '-p', 'booster_topic_prefix:=/',
-                         '-p', f'odom_tf_max_rate_hz:={rate}'])
+        def publish():
+            odom = Odometry()
+            odom.header.frame_id = 'odom'
+            odom.pose.pose.orientation.w = 1.0
+            while not stop.wait(1 / 450):
+                odom.pose.pose.position.x += 1.0
+                pub.publish(odom)
+                last[0] = odom.pose.pose.position.x
+
+        executor = SingleThreadedExecutor()
+        executor.add_node(adapter)
+        thread = threading.Thread(target=publish)
+        thread.start()
         try:
-            adapter = BoosterAdapterNode(sdk=BoosterSdkStub())
-            sent = []
-            adapter._tf_pub.publish = sent.append
-            for _ in range(5):
-                adapter._on_native_odom_bytes(data)
-            assert len(sent) == expected
-            adapter.destroy_node()
+            end = time.monotonic() + 0.5  # discovery
+            while time.monotonic() < end:
+                executor.spin_once(timeout_sec=0.05)
+            sent.clear()
+            end = time.monotonic() + 1.0
+            while time.monotonic() < end:
+                executor.spin_once(timeout_sec=0.05)
         finally:
-            rclpy.shutdown()
+            stop.set()
+            thread.join()
+        assert low <= len(sent) <= high
+        behind = sorted(now - x for x, now in sent)
+        assert behind[len(behind) // 2] <= 5  # messages of 2 ms
+        executor.shutdown()
+        source.destroy_node()
+        adapter.destroy_node()
+    finally:
+        rclpy.shutdown()

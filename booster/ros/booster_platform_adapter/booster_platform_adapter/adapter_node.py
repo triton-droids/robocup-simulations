@@ -40,6 +40,7 @@ import time
 from typing import Any, Callable, Mapping, Optional
 
 import rclpy
+from rclpy.callback_groups import MutuallyExclusiveCallbackGroup
 from rclpy.executors import ExternalShutdownException, SingleThreadedExecutor
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
@@ -462,23 +463,18 @@ class HeadOnlySdk:
             close()
 
 
-class _RateLimiter:
-    """Pass at most rate_hz events per second (rate_hz <= 0 passes everything)."""
+class _PolledGroup(MutuallyExclusiveCallbackGroup):
+    """Its subscriptions never wake the executor: a timer takes their newest message.
 
-    def __init__(self, rate_hz: float) -> None:
-        self._period_s = 1.0 / rate_hz if rate_hz > 0.0 else 0.0
-        self._next_s = -math.inf
+    rclpy rebuilds its wait set in Python on every wake-up, so a 450 Hz topic costs a large
+    part of a core even when nearly every message is dropped at once.
+    """
 
-    def ready(self, now_s: Optional[float] = None) -> bool:
-        if self._period_s <= 0.0:
-            return True
-        now_s = time.monotonic() if now_s is None else now_s
-        if now_s < self._next_s:
-            return False
-        # Keep the average rate, but never bank a burst after a gap.
-        due = self._next_s + self._period_s
-        self._next_s = due if due > now_s else now_s + self._period_s
-        return True
+    def can_execute(self, entity: Any) -> bool:
+        return False
+
+    def beginning_execution(self, entity: Any) -> bool:
+        return False
 
 
 class BoosterAdapterNode(Node):
@@ -624,7 +620,6 @@ class BoosterAdapterNode(Node):
         self.head_only = bool(self.get_parameter('head_only').value)
         if self.head_only:
             self.sdk = HeadOnlySdk(self.sdk, logger=lambda m: self.get_logger().warn(m))
-        self._odom_tf_limiter = _RateLimiter(float(self.get_parameter('odom_tf_max_rate_hz').value))
         self._dispatcher = _SdkDispatcher(
             self.sdk,
             async_enabled=async_enabled,
@@ -781,9 +776,20 @@ class BoosterAdapterNode(Node):
         )
         self._odom_tf_only_sub = None
         if self._native_odom_passthrough and self._publish_odom_tf:
+            odom_tf_rate_hz = float(self.get_parameter('odom_tf_max_rate_hz').value)
+            polled = odom_tf_rate_hz > 0.0
             self._odom_tf_only_sub = self.create_subscription(
-                Odometry, in_odom, self._on_native_odom_bytes, qos_profile_sensor_data, raw=True
+                Odometry,
+                in_odom,
+                self._on_native_odom_bytes,
+                QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)
+                if polled
+                else qos_profile_sensor_data,
+                raw=True,
+                callback_group=_PolledGroup() if polled else None,
             )
+            if polled:
+                self._odom_tf_timer = self.create_timer(1.0 / odom_tf_rate_hz, self._poll_native_odom)
         self._rt_joint_sub = self._create_guarded_relay_sub(
             JointState, in_joints, (out_joints,), self._on_rt_joint_states, qos_profile_sensor_data
         )
@@ -1349,8 +1355,14 @@ class BoosterAdapterNode(Node):
         self._publish_imu(msg)
 
     def _on_native_odom_bytes(self, data: bytes) -> None:
-        if self._odom_tf_limiter.ready():
-            self._on_passthrough_odom_tf(deserialize_message(data, Odometry))
+        self._on_passthrough_odom_tf(deserialize_message(data, Odometry))
+
+    def _poll_native_odom(self) -> None:
+        sub = self._odom_tf_only_sub
+        with sub.handle:
+            taken = sub.handle.take_message(sub.msg_type, sub.raw)
+        if taken is not None:
+            self._on_native_odom_bytes(taken[0])
 
     def _on_low_state_msg(self, msg: Any) -> None:
         """Fallback LowState.imu_state -> sensor_msgs/Imu when rt/imu/data is absent."""
