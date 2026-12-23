@@ -15,6 +15,16 @@ Robot and physics, where this differs from B-Human's IsaacGym training:
     velocity damping.
 With ``dr``: their randomization ranges on mjlab's events. Pushes are
 velocity changes every 3 s; their 2 s force pushes are left out.
+
+With ``plus`` (task Booster-K1-BKick-Plus), their training made ours:
+  - joint friction per joint from our gantry fit (env_cfg.JOINT_FRICTION)
+    instead of 0-2 N m on every joint;
+  - our perception: the ball sampled at 20-30 Hz and 0-100 ms late
+    (PERCEPTION_DELAY_MS; the perception team's target is 65 ms at most)
+    instead of 20-60 ms late at 50 Hz;
+  - rolling balls in any direction and pushes to both sides (their code has
+    one direction each, bkick.BKickCommandCfg.fix_ball_motion).
+Not in yet: turf, the motors' torque-speed curve.
 """
 
 from __future__ import annotations
@@ -92,6 +102,8 @@ ENCODER_BIAS = (-0.02, 0.02)  # rad; theirs N(0, 0.02) pitch, 0.01 roll, 0.005 y
 DELAY_STEPS = (0, 9)  # physics steps of 2 ms
 BALL_MASS_SCALE = (0.97, 1.03)  # +-10 g
 BALL_ROLLING_FRICTION_SCALE = (0.7, 1.3)
+PERCEPTION_DELAY_MS = (0.0, 100.0)
+PERCEPTION_RATE_HZ = (20.0, 30.0)
 PUSH_INTERVAL_S = (3.0, 3.0)
 PUSH_VELOCITY = {"x": (-0.5, 0.5), "y": (-0.5, 0.5), "z": (-0.17, 0.17),
                  "roll": (-0.17, 0.17), "pitch": (-0.17, 0.17), "yaw": (-0.17, 0.17)}
@@ -133,12 +145,20 @@ def body_ball_contact_sensor() -> ContactSensorCfg:
     )
 
 
-def add_bkick_dr(cfg: ManagerBasedRlEnvCfg) -> None:
-    robot = lambda **kw: SceneEntityCfg("robot", **kw)
+def add_bkick_dr(cfg: ManagerBasedRlEnvCfg, measured_friction: bool = False) -> None:
+    """measured_friction: per-joint ranges around our gantry fit
+    (env_cfg.JOINT_FRICTION) instead of their 0-2 N m on every leg joint."""
+    from k1_mjlab.env_cfg import JOINT_FRICTION as MEASURED
+
+    def robot(**kw):
+        return SceneEntityCfg("robot", **kw)
+
     legs = (r".*_(hip|knee|ankle)_.*",)
+    friction = MEASURED if measured_friction else {legs[0]: JOINT_FRICTION}
+    for i, (pattern, ranges) in enumerate(friction.items()):
+        cfg.events[f"joint_friction_{i}"] = EventTermCfg(mode="startup", func=dr.joint_friction, params={
+            "asset_cfg": robot(joint_names=(pattern,)), "operation": "abs", "ranges": ranges})
     cfg.events.update({
-        "joint_friction": EventTermCfg(mode="startup", func=dr.joint_friction, params={
-            "asset_cfg": robot(joint_names=legs), "operation": "abs", "ranges": JOINT_FRICTION}),
         "pd_gains": EventTermCfg(mode="reset", func=dr.pd_gains, params={
             "asset_cfg": robot(), "kp_range": GAIN_SCALE, "kd_range": GAIN_SCALE, "operation": "scale"}),
         "foot_friction": EventTermCfg(mode="reset", func=dr.geom_friction, params={
@@ -164,12 +184,13 @@ def add_bkick_dr(cfg: ManagerBasedRlEnvCfg) -> None:
 
 
 def make_bkick_env_cfg(play: bool = False, final: bool = True, dr: bool = True, noise: bool = True,
-                       record: bool = False) -> ManagerBasedRlEnvCfg:
+                       record: bool = False, plus: bool = False) -> ManagerBasedRlEnvCfg:
     """final: the last stage of their staged training (tight direction reward,
     frequent ball resets and re-requests, inside-foot kicks), for training on
     from their trained kick; False: the first stage (K1_Ball.yaml as
     published), for training from their walk. play: one env, no randomization,
-    no noise."""
+    no noise. plus: our friction, perception and ball motion (module
+    docstring)."""
     if play:
         dr = noise = False
     cfg = make_velocity_env_cfg()
@@ -187,7 +208,9 @@ def make_bkick_env_cfg(play: bool = False, final: bool = True, dr: bool = True, 
 
     cfg.actions = {"joint_pos": BKickActionCfg(entity_name="robot")}
     cfg.commands = {"kick": BKickCommandCfg(
-        ball_radius=BALL_RADIUS, stage=FINAL_STAGE if final else BKickStage(), noise=noise, record=record)}
+        ball_radius=BALL_RADIUS, stage=FINAL_STAGE if final else BKickStage(), noise=noise, record=record,
+        perception_delay_ms=PERCEPTION_DELAY_MS if plus else None, perception_rate_hz=PERCEPTION_RATE_HZ,
+        fix_ball_motion=plus)}
     cfg.observations = {
         "actor": ObservationGroupCfg(terms={"bhuman": ObservationTermCfg(func=bkick_actor_obs)},
                                      concatenate_terms=True, enable_corruption=False),
@@ -217,14 +240,14 @@ def make_bkick_env_cfg(play: bool = False, final: bool = True, dr: bool = True, 
             "asset_cfg": SceneEntityCfg("robot", joint_names=(r".*_(hip|knee|ankle)_.*",))}),
     }
     if dr:
-        add_bkick_dr(cfg)
+        add_bkick_dr(cfg, measured_friction=plus)
     cfg.viewer.body_name = TRUNK
     if play:
         cfg.episode_length_s = int(1e9)
     return cfg
 
 
-def make_bkick_rl_cfg(start: str = "kick") -> RslRlOnPolicyRunnerCfg:
+def make_bkick_rl_cfg(start: str = "kick", experiment: str | None = None) -> RslRlOnPolicyRunnerCfg:
     """Their PPO (utils/runner.py) on rsl_rl: 24 steps, gamma 0.98, lambda
     0.95, 20 gradient steps per iteration (theirs: 20 full-batch epochs; here
     5 epochs of 4 minibatches), KL-adaptive learning rate, plain value loss,
@@ -252,7 +275,7 @@ def make_bkick_rl_cfg(start: str = "kick") -> RslRlOnPolicyRunnerCfg:
             clip_param=0.2,
             max_grad_norm=1.0,
         ),
-        experiment_name="k1_bkick" if kick else "k1_bkick_from_walk",
+        experiment_name=experiment or ("k1_bkick" if kick else "k1_bkick_from_walk"),
         logger="tensorboard",
         num_steps_per_env=24,
         max_iterations=3000,

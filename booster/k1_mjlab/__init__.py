@@ -15,6 +15,9 @@
   Booster-K1-BKick             B-Human's kick training environment (bkick.py):
                                walk to the ball and kick it where and as fast
                                as asked; trains on from their trained kick
+  Booster-K1-BKick-Plus        the same on our robot: measured joint friction,
+                               our perception (20-30 Hz, 0-100 ms late),
+                               rolling balls from any side
   Booster-K1-BKick-From-Walk   the same, first stage of their training, from
                                their walk
 
@@ -192,4 +195,12 @@ register_mjlab_task(
     env_cfg=make_bkick_env_cfg(final=False),
     play_env_cfg=make_bkick_env_cfg(play=True, final=False),
     rl_cfg=make_bkick_rl_cfg("walk"),
+)
+
+# Their kick trained on with our robot and perception (bkick_cfg.py, "plus").
+register_mjlab_task(
+    task_id="Booster-K1-BKick-Plus",
+    env_cfg=make_bkick_env_cfg(plus=True),
+    play_env_cfg=make_bkick_env_cfg(play=True, plus=True),
+    rl_cfg=make_bkick_rl_cfg("kick", experiment="k1_bkick_plus"),
 )

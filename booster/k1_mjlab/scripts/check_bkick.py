@@ -7,6 +7,7 @@ randomization, should kick as it does in kick_benchmark.py.
     PYTHONPATH=booster mjlab/.venv/bin/python -m k1_mjlab.scripts.check_bkick
     ... --checkpoint logs/rsl_rl/k1_bkick/<run>/model_3000.pt   # one of ours
     ... --noise --dr                                            # training conditions
+    ... --plus                                                  # Booster-K1-BKick-Plus conditions
 """
 
 from __future__ import annotations
@@ -41,12 +42,13 @@ def load_actor(checkpoint) -> torch.nn.Sequential:
     return torch.nn.Sequential(*layers)
 
 
-def run(checkpoint, num_envs: int, steps: int, noise: bool, dr: bool, final: bool, device: str, seed: int) -> dict:
+def run(checkpoint, num_envs: int, steps: int, noise: bool, dr: bool, final: bool, device: str, seed: int,
+        plus: bool = False) -> dict:
     from mjlab.envs import ManagerBasedRlEnv
 
     from k1_mjlab.bkick_cfg import make_bkick_env_cfg
 
-    cfg = make_bkick_env_cfg(final=final, dr=dr, noise=noise, record=True)
+    cfg = make_bkick_env_cfg(final=final, dr=dr, noise=noise, record=True, plus=plus)
     cfg.scene.num_envs = num_envs
     cfg.seed = seed
     env = ManagerBasedRlEnv(cfg, device=device)
@@ -69,7 +71,7 @@ def run(checkpoint, num_envs: int, steps: int, noise: bool, dr: bool, final: boo
     normal = [k for k in full if not k["strong"]]
     seconds = steps * num_envs * env.step_dt
     return {
-        "checkpoint": str(checkpoint), "envs": num_envs, "steps": steps, "noise": noise, "dr": dr,
+        "checkpoint": str(checkpoint), "envs": num_envs, "steps": steps, "noise": noise, "dr": dr, "plus": plus,
         "falls_per_minute": 60 * falls / seconds,
         "kicks_per_minute": 60 * len(kicks) / seconds,
         "kicks": len(kicks), "kicks_watched_0.4s": len(full),
@@ -91,13 +93,15 @@ def main() -> int:
     p.add_argument("--steps", type=int, default=1500, help="policy steps (50 per second)")
     p.add_argument("--noise", action="store_true", help="observation noise, ball delay and freeze")
     p.add_argument("--dr", action="store_true", help="robot and ball randomization, pushes")
+    p.add_argument("--plus", action="store_true",
+                   help="Booster-K1-BKick-Plus conditions (implies --noise --dr): our friction and perception")
     p.add_argument("--first-stage", action="store_true", help="their first training stage's ball handling")
     p.add_argument("--device", default="cpu")
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--out", help="write the result as JSON here")
     args = p.parse_args()
-    result = run(args.checkpoint, args.num_envs, args.steps, args.noise, args.dr, not args.first_stage,
-                 args.device, args.seed)
+    result = run(args.checkpoint, args.num_envs, args.steps, args.noise or args.plus, args.dr or args.plus,
+                 not args.first_stage, args.device, args.seed, args.plus)
     for key, value in result.items():
         print(f"{key:28s} {value:.3f}" if isinstance(value, float) else f"{key:28s} {value}")
     if args.out:

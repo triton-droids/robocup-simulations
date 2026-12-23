@@ -427,6 +427,7 @@ environment; the file's header lists what differs here.
 | Task | Starts from | Settings |
 |---|---|---|
 | `Booster-K1-BKick` | `policies/bhuman/K1_kick_inner.pth`, their trained kick | the last stage of their staged training |
+| `Booster-K1-BKick-Plus` | the same | the same, with our measured joint friction, our perception (ball sampled at 20-30 Hz, 0-100 ms late) and rolling balls from any side |
 | `Booster-K1-BKick-From-Walk` | `policies/bhuman/K1_walk_start_for_kick.pth`, their walk | their first stage; the stages between are not automated |
 
 Check a policy (default: B-Human's own, the parity check of the port):
@@ -440,12 +441,24 @@ PYTHONPATH=booster mjlab/.venv/bin/python -m k1_mjlab.scripts.check_bkick --nois
 It prints falls and kicks per minute, the direction error of the kicks, the speed of strong kicks,
 the speed error of the others and the share of right-foot kicks.
 
-Train (Antioch, as for the match kick; `K1_BALL_SIZE` picks the ball, default size 3):
+Train (Antioch, as for the match kick; `K1_BALL_SIZE` picks the ball, default size 3; we simulate
+size 4):
 
 ```bash
+antioch session new --idle-timeout 2h
 antioch service exec --no-tty -- bash -c 'cd /workspace/project && export PYTHONPATH=/workspace/project/booster \
-    && mkdir -p runs && $MJLAB_PYTHON -u -m k1_mjlab.scripts.train Booster-K1-BKick \
-    --env.scene.num-envs 4096 --agent.logger tensorboard --agent.run-name bkick_v1 2>&1 | tee runs/train_bkick_v1.log'
+    && export K1_BALL_SIZE=4 && mkdir -p runs && $MJLAB_PYTHON -u -m k1_mjlab.scripts.train Booster-K1-BKick-Plus \
+    --env.scene.num-envs 4096 --agent.logger tensorboard --agent.run-name plus_v1 2>&1 | tee runs/train_plus_v1.log'
+antioch service cp sim:/workspace/project/logs/rsl_rl/k1_bkick_plus/<run> runs/antioch/k1_bkick_plus/<run>
+antioch session release
+```
+
+Score the result under the same conditions, next to B-Human's own kick (the default checkpoint):
+
+```bash
+K1_BALL_SIZE=4 PYTHONPATH=booster mjlab/.venv/bin/python -m k1_mjlab.scripts.check_bkick --plus
+K1_BALL_SIZE=4 PYTHONPATH=booster mjlab/.venv/bin/python -m k1_mjlab.scripts.check_bkick --plus \
+    --checkpoint runs/antioch/k1_bkick_plus/<run>/model_2999.pt
 ```
 
 Everything trained from B-Human's checkpoints or with this environment is declared in the TDP.

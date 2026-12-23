@@ -96,6 +96,7 @@ KICK_POSE_Y = 0.06
 KICK_POSE_X = -0.35
 BALL_AVOIDANCE = 0.55
 CLIP_SPEED_NEAR_BALL = 0.5
+BALL_BUFFER = 9  # ball positions kept: up to 160 ms old
 BALL_STILL_SPEED = 1e-2  # m/s; theirs 1e-4 (a MuJoCo ball at rest creeps more)
 
 REWARDS = (
@@ -273,6 +274,16 @@ class BKickCommandCfg(CommandTermCfg):
     keep_old_ball: float = 0.2
     ball_freeze_at_kick: float = 0.2
     strong_probability: float = 0.5
+    perception_delay_ms: tuple[float, float] | None = None
+    """Our perception instead of their 20-60 ms ball delay (needs ``noise``):
+    the ball position is sampled at ``perception_rate_hz`` and arrives this
+    late; both are drawn per ball. The robot's own motion since the sample
+    is taken as known (odometry), as in their model."""
+    perception_rate_hz: tuple[float, float] = (20.0, 30.0)
+    fix_ball_motion: bool = False
+    """Their code rolls every moving ball toward +x +y of the world and pushes
+    balls only to the robot's right. True: rolling balls go in any direction
+    and pushes go to either side."""
     record: bool = False
     """Keep one dict per finished kick in ``kicks`` (for checks)."""
     resampling_time_range: tuple[float, float] = (1e9, 1e9)  # per episode only
@@ -328,8 +339,9 @@ class BKickCommand(CommandTerm):
         self.ball_fresh, self.env_fresh = z(dtype=torch.bool), z(dtype=torch.bool)
         self.kick_foot_right = z(dtype=torch.bool)
         # observation of the ball
-        self.ball_buffer = z(4, 3)  # world positions, newest last
-        self.ball_delay = z(dtype=torch.long)  # index into the buffer
+        self.ball_buffer = z(BALL_BUFFER, 3)  # world positions, newest last
+        self.ball_age = z(dtype=torch.long)  # policy steps the observed ball is old
+        self.perception = z(3)  # delay s, sampling period s, sampling phase s
         self.ball_rel, self.last_ball_rel, self.ball_vel_rel = z(2), z(2), z(2)
         self.odo_buffer, self.odo_factor = z(10, 3), z(2)
         # robot state kept between steps
@@ -402,7 +414,14 @@ class BKickCommand(CommandTerm):
     def _observed_ball(self, k: dict[str, torch.Tensor]) -> torch.Tensor:
         """The ball in the robot frame (sole origin, trunk yaw) as perception
         gives it: late by its delay, or frozen at the kick."""
-        delayed = self.ball_buffer[self.env_ids, self.ball_delay]
+        if self.cfg.noise and self.cfg.perception_delay_ms is not None:
+            # The newest camera sample that has arrived: taken at a multiple of
+            # the period, at least the delay ago.
+            delay, period, phase = self.perception.unbind(1)
+            arrived = self.ball_steps * self._env.step_dt - delay - phase
+            age = delay + torch.remainder(arrived, period)
+            self.ball_age = torch.round(age / self._env.step_dt).long().clamp(0, BALL_BUFFER - 1)
+        delayed = self.ball_buffer[self.env_ids, BALL_BUFFER - 1 - self.ball_age]
         pos = torch.where(self.freeze.unsqueeze(1), self.pos_at_kick, delayed)
         return rotate2d(pos[:, :2] - k["origin"][:, :2], -k["yaw"])
 
@@ -415,8 +434,9 @@ class BKickCommand(CommandTerm):
         for t in (self.terminate_counter, self.filtered_lin_vel, self.filtered_ang_vel, self.feet_vel_filtered,
                   self.swing_counter, self.ball_reset_counter):
             t[env_ids] = 0
-        self.ball_delay[env_ids] = (torch.randint(0, 3, (len(env_ids),), device=self.device)
-                                    if self.cfg.noise else 3)
+        # Theirs: the ball is seen 20, 40 or 60 ms late, drawn per episode.
+        self.ball_age[env_ids] = (torch.randint(1, 4, (len(env_ids),), device=self.device)
+                                  if self.cfg.noise else 0)
         self.reset_ball[env_ids] = False
         self.env_fresh[env_ids] = True
         self._reset_ball(env_ids, keep_old=False)
@@ -437,6 +457,12 @@ class BKickCommand(CommandTerm):
             t[env_ids] = 0
         self.freeze[env_ids] = False
         self.odo_factor[env_ids] = 0.01 * torch.randn(n, 2, device=dev)
+        if cfg.perception_delay_ms is not None:
+            lo, hi = cfg.perception_delay_ms
+            rate = torch.empty(n, device=dev).uniform_(*cfg.perception_rate_hz)
+            self.perception[env_ids, 0] = torch.empty(n, device=dev).uniform_(lo, hi) / 1000.0
+            self.perception[env_ids, 1] = 1.0 / rate
+            self.perception[env_ids, 2] = torch.rand(n, device=dev) / rate
 
     def _spawn_ball(self, env_ids: torch.Tensor) -> None:
         if len(env_ids) == 0:
@@ -450,6 +476,9 @@ class BKickCommand(CommandTerm):
         vel = torch.zeros(n, 2, device=dev)
         vel[moving] = torch.stack([uniform_log(n, *BALL_SPEED_MOVING, dev),
                                    uniform_log(n, *BALL_SPEED_MOVING, dev)], dim=1)[moving]
+        if cfg.fix_ball_motion:
+            heading = 2 * math.pi * torch.rand(n, device=dev)
+            vel = torch.linalg.norm(vel, dim=1, keepdim=True) * torch.stack([torch.cos(heading), torch.sin(heading)], dim=1)
         bearing = yaw_of(root[:, 3:7]) + torch.randint(-180, 180, (n,), device=dev) * (math.pi / 180)
         unit = torch.stack([torch.cos(bearing), torch.sin(bearing)], dim=1)
         # 5 % of the rolling balls roll straight at the robot.
@@ -593,7 +622,9 @@ class BKickCommand(CommandTerm):
         push = (candidates & (torch.rand(n, device=dev) < st.add_ball_vel)).nonzero().flatten()
         if len(push):
             v = torch.stack([0.5 * torch.rand(len(push), device=dev),
-                             (0.5 * torch.rand(len(push), device=dev) - 0.5) * 2.0], dim=1)
+                             (0.5 * torch.rand(len(push), device=dev) - 0.5) * 2.0], dim=1)  # y in [-1, 0]
+            if cfg.fix_ball_motion:
+                v[:, 1] = torch.rand(len(push), device=dev) - 0.5
             self._set_ball_velocity(push, rotate2d(v, yaw[push]))
             self.changed_ball_vel[push] = True
         candidates = candidates & ~self.changed_ball_vel & (self.translation_ratio < 1) & (self.ball_rel[:, 0] > 0)

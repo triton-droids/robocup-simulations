@@ -100,6 +100,31 @@ class BKickTest(unittest.TestCase):
         self.assertGreater(int(term.ball_reset_counter.sum()) + int(term.metrics["kicks"].sum()), 0)
         env.close()
 
+    def test_plus_perception_and_friction(self):
+        """Plus: the observed ball is 0-160 ms old (20-30 Hz, 0-100 ms late),
+        its age changes within an episode, rolling balls go both ways along
+        x, and joint friction is in the measured ranges."""
+        env = make_env(64, plus=True)
+        actor = load_actor(KICK_CHECKPOINT)
+        term = env.command_manager.get_term("kick")
+        obs, _ = env.reset()
+        self.assertTrue((term.perception[:, 0] <= 0.1).all() and (term.perception[:, 1] >= 1 / 30 - 1e-6).all())
+        vx = term.last_ball_vel[:, 0]
+        self.assertTrue((vx > 0.05).any() and (vx < -0.05).any())
+        adr = term.robot.data.indexing.joint_v_adr
+        roll = adr[[B.JOINTS.index(f"{s}_ankle_roll_joint") for s in ("left", "right")]]
+        self.assertLessEqual(float(env.sim.model.dof_frictionloss[:, roll].max()), 0.5 + 1e-6)
+        ages = []
+        with torch.inference_mode():
+            for _ in range(40):
+                obs, rew, *_ = env.step(actor(obs["actor"]))
+                ages.append(term.ball_age.clone())
+        ages = torch.stack(ages)
+        self.assertTrue(0 <= int(ages.min()) and int(ages.max()) <= 8)
+        self.assertGreater(int((ages.max(dim=0).values > ages.min(dim=0).values).sum()), 32)
+        self.assertTrue(torch.isfinite(rew).all())
+        env.close()
+
     def test_checkpoints_load(self):
         """Both published networks load as 59-256-128-128-13 and give their
         ONNX file's output."""
