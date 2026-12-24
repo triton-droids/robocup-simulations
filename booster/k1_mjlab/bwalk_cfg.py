@@ -51,6 +51,7 @@ from k1_mjlab.bwalk import (
 )
 from k1_mjlab.env_cfg import body_ground_contact_sensor
 from k1_mjlab.robot import FOOT_GEOMS, TRUNK, k1_robot_cfg
+from k1_mjlab.rough import rough_terrain_cfg
 
 # K1.yaml rewards.scales (both frameworks multiply by the step time).
 REWARD_WEIGHTS = {
@@ -121,10 +122,23 @@ def add_bwalk_dr(cfg: ManagerBasedRlEnvCfg, measured_friction: bool = False) -> 
     })
 
 
+def reset_base(env, env_ids, pose_range: dict, velocity_range: dict) -> None:
+    """mjlab's reset_root_state_uniform, then up or down by the ground height
+    under the trunk (rough ground; nothing on the plane)."""
+    envs_mdp.reset_root_state_uniform(env, env_ids, pose_range=pose_range, velocity_range=velocity_range)
+    term = env.command_manager.get_term("walk")
+    if term.ground.flat:
+        return
+    robot = env.scene["robot"]
+    adr = robot.data.indexing.free_joint_q_adr
+    xy = robot.data.data.qpos[env_ids][:, adr[:2]]
+    robot.data.data.qpos[env_ids, adr[2]] += term.ground(xy) - env.scene.env_origins[env_ids, 2]
+
+
 def make_bwalk_env_cfg(play: bool = False, dr: bool = True, noise: bool = True, plus: bool = False,
-                       swing_scaling: bool = True) -> ManagerBasedRlEnvCfg:
+                       swing_scaling: bool = True, rough: bool = False) -> ManagerBasedRlEnvCfg:
     """play: one env, no randomization, noise or pushes. plus: our measured
-    joint friction (module docstring). swing_scaling: the second phase of
+    joint friction (module docstring). rough: their rough ground (rough.py). swing_scaling: the second phase of
     their training (bwalk.BWalkCommandCfg), for training on from their walk;
     False: the first phase, for a walk from scratch."""
     if play:
@@ -133,8 +147,9 @@ def make_bwalk_env_cfg(play: bool = False, dr: bool = True, noise: bool = True, 
     cfg.scene.num_envs = 1 if play else 4096
     cfg.scene.env_spacing = 6.0
     cfg.scene.entities = {"robot": bwalk_robot_cfg(dr)}
-    cfg.scene.terrain.terrain_type = "plane"
-    cfg.scene.terrain.terrain_generator = None
+    cfg.scene.terrain.terrain_type = "generator" if rough else "plane"
+    cfg.scene.terrain.terrain_generator = rough_terrain_cfg() if rough else None
+    cfg.scene.terrain.max_init_terrain_level = None
     cfg.scene.sensors = (body_ground_contact_sensor(),)
     cfg.sim.mujoco.timestep = POLICY_DT / DECIMATION
     cfg.decimation = DECIMATION
@@ -143,7 +158,7 @@ def make_bwalk_env_cfg(play: bool = False, dr: bool = True, noise: bool = True, 
     cfg.episode_length_s = 30.0
 
     cfg.actions = {"joint_pos": BWalkActionCfg(entity_name="robot")}
-    cfg.commands = {"walk": BWalkCommandCfg(noise=noise, pushes=dr, swing_scaling=swing_scaling)}
+    cfg.commands = {"walk": BWalkCommandCfg(noise=noise, pushes=dr, swing_scaling=swing_scaling, rough=rough)}
     cfg.observations = {
         "actor": ObservationGroupCfg(terms={"bhuman": ObservationTermCfg(func=bwalk_actor_obs)},
                                      concatenate_terms=True, enable_corruption=False),
@@ -161,7 +176,7 @@ def make_bwalk_env_cfg(play: bool = False, dr: bool = True, noise: bool = True, 
     cfg.metrics = {}
 
     cfg.events = {
-        "reset_base": EventTermCfg(func=envs_mdp.reset_root_state_uniform, mode="reset", params={
+        "reset_base": EventTermCfg(func=reset_base, mode="reset", params={
             "pose_range": {"x": (-1.0, 1.0), "y": (-1.0, 1.0), "yaw": (-math.pi, math.pi)},
             "velocity_range": RESET_VELOCITY if noise else {}}),
         "reset_robot_joints": EventTermCfg(func=envs_mdp.reset_joints_by_offset, mode="reset", params={

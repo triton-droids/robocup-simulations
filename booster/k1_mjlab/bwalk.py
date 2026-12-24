@@ -26,7 +26,8 @@ after the resets, does the pushes, new commands and the observations.
 
 Differences from their training environment (by choice; bwalk_cfg.py has the
 robot and physics):
-  - Flat ground. Theirs: half +-5 cm random heights, half 2 cm steps.
+  - Flat ground unless the config asks for rough ground (rough.py, task
+    Booster-K1-BWalk-Rough). Theirs: half +-5 cm random heights, half 2 cm steps.
   - The joint velocity input is MuJoCo's, not a 2 ms finite difference.
   - Torque-based penalties use the torque of the last physics step, not the
     mean over the ten.
@@ -64,6 +65,7 @@ from k1_mjlab.bkick import (
     yaw_of,
 )
 from k1_mjlab.robot import TRUNK
+from k1_mjlab.rough import HeightMap, wrap_limits
 
 if TYPE_CHECKING:
     from mjlab.entity import Entity
@@ -211,6 +213,9 @@ class BWalkCommandCfg(CommandTermCfg):
     """Observation noise. False: the actor sees the true state."""
     pushes: bool = True
     """Velocity pushes every 3 s and force pushes every 5 s."""
+    rough: bool = False
+    """The ground is rough.py's: a robot far in its border moves to the
+    opposite border."""
     swing_scaling: bool = True
     """The second phase of their training: the swing reward falls with the
     commanded speed (to a quarter at a norm of 1), so that fast commands are
@@ -242,6 +247,8 @@ class BWalkCommand(CommandTerm):
         self.offset = torch.as_tensor(OFFSET, device=dev)
         self.corners = torch.tensor(SOLE_CORNERS, device=dev)
         self.torque_ref = torch.tensor(TORQUE_REFERENCE, device=dev)
+        self.ground = HeightMap(env.sim.mj_model, dev)  # the ground height under a point
+        self.filtered_ground = torch.zeros(n, device=dev)  # under the trunk, smoothed (their base_height reward)
         self._step = -1
         self.fixed = False  # set_command: no new commands
 
@@ -306,14 +313,14 @@ class BWalkCommand(CommandTerm):
         data = self.robot.data
         feet_pos = data.body_link_pos_w[:, self.foot_ids]
         feet_quat = data.body_link_quat_w[:, self.foot_ids]
-        ground = self._env.scene.env_origins[:, 2]
+        ground = self.ground(root[:, :2])
         corners = feet_pos.unsqueeze(2) + quat_rotate(feet_quat.unsqueeze(2), self.corners.expand(1, 2, 4, 3))
         self.kin = {
             "root_quat": root[:, 3:7], "yaw": yaw_of(root[:, 3:7]), "root_vel": root_vel,
-            "height": root[:, 2] - ground,
+            "height": root[:, 2] - ground, "ground": ground, "root_z": root[:, 2],
             "feet_pos": feet_pos, "feet_yaw": yaw_of(feet_quat), "feet_roll": roll_of(feet_quat),
             "feet_vel": data.body_link_lin_vel_w[:, self.foot_ids],
-            "contact": (corners[..., 2] - ground[:, None, None] < 0.01).any(dim=2),
+            "contact": (corners[..., 2] - self.ground(corners[..., :2]) < 0.01).any(dim=2),
         }
         return self.kin
 
@@ -321,7 +328,7 @@ class BWalkCommand(CommandTerm):
 
     def _resample_command(self, env_ids: torch.Tensor) -> None:
         """A new episode: its first command is drawn in _update_command."""
-        for t in (self.terminate_counter, self.filtered_lin_vel, self.filtered_ang_vel, self.feet_vel_filtered,
+        for t in (self.terminate_counter, self.filtered_ground, self.filtered_lin_vel, self.filtered_ang_vel, self.feet_vel_filtered,
                   self.history, self.error_sum, self.error_steps):
             t[env_ids] = 0
         self.last_contact[env_ids] = False
@@ -403,8 +410,8 @@ class BWalkCommand(CommandTerm):
         self.terminate_counter += ((self.terminate_counter > 0) | (k["height"] < TERMINATE_HEIGHT)).float()
         self.done["fell"] = self.terminate_counter > TERMINATE_STEPS
         self.done["velocity"] = k["root_vel"].square().sum(dim=1) > TERMINATE_VELOCITY
+        self.filtered_ground += 0.2 * (k["ground"] - self.filtered_ground)
         self._rewards(k, self.action, self._env.step_dt)
-
         walking = (~self.still).float()
         error = torch.stack([(cmd[:, 0] - self.filtered_lin_vel[:, 0]).abs(),
                              (cmd[:, 1] - self.filtered_lin_vel[:, 1]).abs(),
@@ -415,6 +422,17 @@ class BWalkCommand(CommandTerm):
         for i, name in enumerate(METRICS[:3]):
             self.metrics[name][:] = mean[:, i]
         self.metrics["walking_steps"][:] = self.error_steps
+        if self.cfg.rough:
+            self._wrap()
+
+    def _wrap(self) -> None:
+        """A robot far in the border continues in the opposite border (flat
+        there and here). advance() runs before the step's forward kinematics,
+        so everything read afterwards has the new place."""
+        data, adr = self.robot.data.data, self.robot.data.indexing.free_joint_q_adr
+        for axis, (limit, shift) in enumerate(wrap_limits()):
+            pos = data.qpos[:, adr[axis]]
+            data.qpos[:, adr[axis]] = pos - shift * torch.sign(pos) * (pos.abs() > limit).float()
 
     def _tracking(self, axis: int, velocity: torch.Tensor) -> torch.Tensor:
         """Their tracking reward of one command axis: exp(-error^2 / sigma),
@@ -451,7 +469,7 @@ class BWalkCommand(CommandTerm):
         r["tracking_lin_vel_x"] = self._tracking(0, self.filtered_lin_vel[:, 0])
         r["tracking_lin_vel_y"] = self._tracking(1, self.filtered_lin_vel[:, 1])
         r["tracking_ang_vel"] = self._tracking(2, self.filtered_ang_vel[:, 2])
-        r["base_height"] = torch.square(k["height"] - BASE_HEIGHT_TARGET)
+        r["base_height"] = torch.square(k["root_z"] - self.filtered_ground - BASE_HEIGHT_TARGET)
         r["orientation"] = data.projected_gravity_b[:, :2].square().sum(dim=1)
         r["torques"] = tau.square().sum(dim=1)
         r["torque_tiredness"] = torch.square(tau / self.torque_ref).clamp(max=1.0).sum(dim=1)

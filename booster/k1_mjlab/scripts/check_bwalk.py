@@ -9,6 +9,7 @@ randomization, should follow its commands without falling.
     ... --checkpoint logs/rsl_rl/k1_bwalk/<run>/model_2999.pt   # one of ours
     ... --noise --dr                                            # training conditions, with pushes
     ... --plus                                                  # Booster-K1-BWalk-Plus conditions
+    ... --rough                                                 # on rough ground (k1_mjlab/rough.py)
 
 Each command is held by an equal share of the robots for the whole run; a
 robot that falls starts again with the same command. Sideways and turning
@@ -45,12 +46,12 @@ SETTLE_STEPS = 100
 
 
 def run(checkpoint, num_envs: int, steps: int, noise: bool, dr: bool, device: str, seed: int,
-        plus: bool = False) -> dict:
+        plus: bool = False, rough: bool = False) -> dict:
     from mjlab.envs import ManagerBasedRlEnv
 
     from k1_mjlab.bwalk_cfg import make_bwalk_env_cfg
 
-    cfg = make_bwalk_env_cfg(dr=dr, noise=noise, plus=plus)
+    cfg = make_bwalk_env_cfg(dr=dr, noise=noise, plus=plus, rough=rough)
     cfg.scene.num_envs = num_envs
     cfg.seed = seed
     env = ManagerBasedRlEnv(cfg, device=device)
@@ -87,7 +88,7 @@ def run(checkpoint, num_envs: int, steps: int, noise: bool, dr: bool, device: st
     velocity[flip, 1:] *= -1.0  # back to the command's sign
     minutes = steps * step_dt / 60.0
     result: dict = {"checkpoint": str(checkpoint), "envs": num_envs, "steps": steps, "noise": noise, "dr": dr,
-                    "plus": plus, "falls_per_minute": float(falls.sum()) / (minutes * num_envs),
+                    "plus": plus, "rough": rough, "falls_per_minute": float(falls.sum()) / (minutes * num_envs),
                     "reward_per_step": reward / steps}
     walking = which != names.index("stand")
     total = count[walking].sum().clamp(min=1.0)
@@ -111,12 +112,13 @@ def main() -> int:
     p.add_argument("--noise", action="store_true", help="observation noise")
     p.add_argument("--dr", action="store_true", help="robot randomization and pushes")
     p.add_argument("--plus", action="store_true", help="Booster-K1-BWalk-Plus conditions (noise, dr, our friction)")
+    p.add_argument("--rough", action="store_true", help="rough ground, as in B-Human's training")
     p.add_argument("--device", default="cpu")
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--out", help="write the result as JSON here")
     args = p.parse_args()
     result = run(args.checkpoint, args.num_envs, args.steps, args.noise or args.plus, args.dr or args.plus,
-                 args.device, args.seed, args.plus)
+                 args.device, args.seed, args.plus, args.rough)
     for key, value in result.items():
         if isinstance(value, dict):
             print(f"{key:20s} asked {value['command']}  got {value['velocity']}  "

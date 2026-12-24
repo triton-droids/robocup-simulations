@@ -31,6 +31,8 @@
                                follow a velocity command, stand on zero; trains
                                on from their trained walk
   Booster-K1-BWalk-Plus        the same with our measured joint friction
+  Booster-K1-BWalk-Rough       Plus on rough ground, as in their training
+                               (rough.py)
 
 Files
   robot.py         the K1 entity: Booster's XML, PD gains and default pose
@@ -260,4 +262,10 @@ register_mjlab_task(
     env_cfg=make_bwalk_env_cfg(plus=True),
     play_env_cfg=make_bwalk_env_cfg(play=True, plus=True),
     rl_cfg=make_bwalk_rl_cfg(experiment="k1_bwalk_plus"),
+)
+register_mjlab_task(
+    task_id="Booster-K1-BWalk-Rough",
+    env_cfg=make_bwalk_env_cfg(plus=True, rough=True),
+    play_env_cfg=make_bwalk_env_cfg(play=True, plus=True, rough=True),
+    rl_cfg=make_bwalk_rl_cfg(experiment="k1_bwalk_rough"),
 )

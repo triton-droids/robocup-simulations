@@ -505,13 +505,15 @@ of them "stand"), rewards, noise, pushes and randomization, on our robot model w
 real-robot gains. Training starts from their trained walk (`policies/bhuman/K1_walk.pth`, the
 network of `K1_walk.onnx` with its critic) and uses their left-right symmetry (mirrored samples
 and a symmetry loss, through rsl_rl's symmetry extension). The module docstrings of `bwalk.py`
-and `bwalk_cfg.py` list what differs from their training; the largest is flat ground (theirs is
-rough).
+and `bwalk_cfg.py` list what differs from their training. The ground is flat unless the task is
+`-Rough`: `k1_mjlab/rough.py` builds their rough ground (half of the patches random heights of
++-5 cm, half 1-2 cm steps).
 
 | Task | Starts from | Conditions |
 |---|---|---|
 | `Booster-K1-BWalk` | their walk (`K1_walk.pth`) | Their environment: joint friction 0-2 N m on every leg joint |
 | `Booster-K1-BWalk-Plus` | the same | Joint friction per joint from our gantry fit |
+| `Booster-K1-BWalk-Rough` | the same | Plus, on rough ground as in their training |
 
 Train (Antioch, as for the kick). `K1_BWALK_INIT` names another checkpoint to start from: theirs
 or a `model_*.pt` of one of our runs, copied under `booster/` as for the kick.
@@ -536,7 +538,7 @@ PYTHONPATH=booster mjlab/.venv/bin/python -m k1_mjlab.scripts.check_bwalk --plus
 
 It prints falls per robot-minute, the mean velocity error per axis and, per command, the velocity
 reached and the falls. `--plus` scores under the Plus task's conditions (noise, randomization,
-pushes).
+pushes); `--rough` puts the robots on the rough ground.
 
 ## Kick benchmark: theirs against ours under the same conditions
 

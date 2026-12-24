@@ -137,6 +137,58 @@ class BWalkTest(unittest.TestCase):
         self.assertGreater(float(term.commands.abs().sum()), 0.0)
         env.close()
 
+    def test_rough_ground(self):
+        """Rough ground: the height map agrees with the simulator's ground
+        (rays), heights stay within their +-5 cm, a robot starts on the ground
+        under it, their walk walks there, and a robot far in the border is
+        moved to the opposite border."""
+        import mujoco
+        import numpy as np
+        from k1_mjlab.rough import BORDER, COLS, PATCH, ROWS
+
+        commands = torch.tensor([[0.0, 0.0, 0.0], [0.5, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]])
+        env = make_env(len(commands), dr=False, noise=False, rough=True)
+        term = env.command_manager.get_term("walk")
+        self.assertFalse(term.ground.flat)
+        self.assertLessEqual(float(term.ground.grid.abs().max()), 0.0501)
+        model = env.sim.mj_model
+        data = mujoco.MjData(model)
+        mujoco.mj_forward(model, data)
+        rng, errors, hit = np.random.default_rng(0), [], np.zeros(1, dtype=np.int32)
+        for _ in range(400):  # inside the patches, away from the steps between them
+            cell = rng.integers(0, [ROWS, COLS])
+            xy = (cell + rng.uniform(0.05, 0.95, 2)) * PATCH - 0.5 * np.array([ROWS, COLS]) * PATCH
+            distance = mujoco.mj_ray(model, data, np.array([*xy, 2.0]), np.array([0.0, 0.0, -1.0]), None, 1, -1, hit)
+            errors.append(abs(float(term.ground(torch.tensor(xy, dtype=torch.float))) - (2.0 - distance)))
+        self.assertLess(float(np.mean(errors)), 0.002)
+        self.assertGreater(float(term.ground.grid.std()), 0.005)  # not flat
+
+        actor = load_actor(WALK_CHECKPOINT)
+        obs, _ = env.reset()
+        self.assertLess(float((term.kin["height"] - term.kin["height"].mean()).abs().max()), 0.03)
+        term.set_command(commands)
+        falls = 0
+        with torch.inference_mode():
+            for _ in range(300):
+                obs, rew, terminated, _, _ = env.step(actor(obs["actor"]))
+                falls += int(terminated.sum())
+                self.assertTrue(torch.isfinite(rew).all())
+            self.assertLessEqual(falls, 1)
+            self.assertGreater(float(term.filtered_lin_vel[2, 0]), 0.7)
+            # Far in the border: moved to the other side, and it walks on.
+            robot = env.scene["robot"]
+            adr = robot.data.indexing.free_joint_q_adr
+            edge = 0.5 * ROWS * PATCH[0]
+            robot.data.data.qpos[0, adr[0]] = edge + 0.8 * BORDER
+            robot.data.data.qpos[0, adr[2]] = 0.55
+            obs, *_ = env.step(actor(obs["actor"]))
+            x = float(robot.data.data.qpos[0, adr[0]])
+            self.assertTrue(-edge - BORDER < x < -edge, x)
+            for _ in range(50):
+                obs, rew, terminated, _, _ = env.step(actor(obs["actor"]))
+                self.assertFalse(bool(terminated[0]))
+        env.close()
+
     def test_training_starts_from_their_walk_and_chains(self):
         """Training starts from K1_walk.pth with the symmetry extension on,
         one iteration runs, and $K1_BWALK_INIT takes a checkpoint of ours."""
