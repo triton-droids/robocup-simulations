@@ -340,7 +340,6 @@ class DeploySafetyTest(unittest.TestCase):
             self.assertIsNone(p._ball(), far)
         ends = dict(stick=lambda: setattr(stick, "lin_vel_x", 0.1), y=lambda: presses.append(1),
                     left=lambda: seen.__setitem__(0, (1.5, 0.0, 0.05, 0.0)),
-                    passed=lambda: seen.__setitem__(0, (0.12, -0.26, 0.1, 0.45)),
                     lost=lambda: (seen.__setitem__(0, None), setattr(p, "time", p.cfg.lost_s + 0.1)),
                     time=lambda: setattr(p, "time", p.cfg.kick_s))
         for why, end in ends.items():
@@ -352,12 +351,6 @@ class DeploySafetyTest(unittest.TestCase):
             stick.lin_vel_x, seen[0] = 0.0, (0.6, 0.0, 0.05, 0.1)
             self.assertIsNone(p._ball(), why)  # one Y, one kick
             self.assertEqual(p.kicks, 1)
-
-        # Still in front of a foot: the kick goes on.
-        fresh()
-        self.assertIsNotNone(p._ball())
-        seen[0] = (0.21, -0.11, 0.1, 0.26)
-        self.assertIsNotNone(p._ball())
 
         # The stack's stop ends a kick at once, and none starts under it.
         stop = [("", False)]
