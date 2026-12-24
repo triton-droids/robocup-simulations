@@ -137,7 +137,7 @@ REWARDS = (
     "action_pos_limits", "torque_limits", "feet_slip", "feet_yaw_diff", "feet_yaw_mean", "feet_roll",
     "feet_swing", "feet_distance", "ground_pressure", "gait_phase_factor", "feet_height",
     "ball_kick_velocity", "ball_kick_velocity_strong", "ball_kick_direction", "ball_walk_speed",
-    "ball_walk_target_overshoot", "ball_sole_yaw", "dribble_velocity", "dribble_near",
+    "ball_walk_target_overshoot", "ball_sole_yaw", "dribble_velocity", "dribble_near", "dribble_progress",
 )
 KICK_REWARDS = ("ball_kick_velocity", "ball_kick_velocity_strong", "ball_kick_direction",
                 "ball_walk_target_overshoot", "ball_sole_yaw")  # off while dribbling
@@ -937,7 +937,11 @@ class BKickCommand(CommandTerm):
     def _dribble_rewards(self, k) -> None:
         """dribble_velocity: the ball's velocity against the requested one, 0
         for a ball at rest, 1 on the request, negative the wrong way; only
-        while the ball is near the feet. dribble_near: the ball is near."""
+        while the ball is near the feet. dribble_near: the ball is near.
+        dribble_progress: the ball's speed along the request as a share of the
+        requested speed, less the speed above it and the speed sideways; it
+        grows with every bit of speed, where dribble_velocity is flat far from
+        the request (dribble_v0 rolled the ball at 55 % of the request)."""
         r, dribble = self.rew, self.dribble
         unit = torch.stack([torch.cos(self.global_direction), torch.sin(self.global_direction)], dim=1)
         vel = k["ball_vel"][:, :2]
@@ -949,6 +953,10 @@ class BKickCommand(CommandTerm):
         near = 1.0 - ((distance - DRIBBLE_NEAR[0]) / (DRIBBLE_NEAR[1] - DRIBBLE_NEAR[0])).clamp(0.0, 1.0)
         r["dribble_velocity"] = track * near * dribble.float()
         r["dribble_near"] = near * dribble.float()
+        along = (vel * unit).sum(dim=1)
+        sideways = torch.abs(vel[:, 0] * unit[:, 1] - vel[:, 1] * unit[:, 0])
+        progress = (torch.minimum(along, wanted) - (along - wanted).clamp(min=0.0) - sideways) / wanted.clamp(min=0.1)  # 0 off a dribble
+        r["dribble_progress"] = progress.clamp(-1.0, 1.0) * near * dribble.float()
         for name in KICK_REWARDS:
             r[name] = torch.where(dribble, 0.0, r[name])
         active = (dribble & self.touched).float()
