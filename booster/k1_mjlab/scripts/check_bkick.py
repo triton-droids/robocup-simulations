@@ -119,6 +119,7 @@ def run(checkpoint, num_envs: int, steps: int, noise: bool, dr: bool, final: boo
             "dribble_speed_along_request": t["along_speed"] / t["steps"] if dribbled else None,
             "dribble_speed_requested": t["target_speed"] / t["steps"] if dribbled else None,
             "dribble_velocity_error": t["velocity_error"] / t["steps"] if dribbled else None,
+            "dribble_velocity_error_smoothed_1s": t["smooth_error"] / t["steps"] if dribbled else None,
             "dribble_touches_per_second": t["touches"] / (t["steps"] * env.step_dt) if dribbled else None,
         })
     return result

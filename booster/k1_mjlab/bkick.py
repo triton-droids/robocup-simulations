@@ -127,6 +127,7 @@ DRIBBLE_TURN_SIGMA = 1.0  # rad: the change of direction at a new request
 DRIBBLE_REARM = 10  # steps after a touch until the next one is detected
 DRIBBLE_NEAR = (0.7, 1.2)  # m from the feet: full reward within the first, none beyond the second
 DRIBBLE_VELOCITY_SIGMA = 0.15  # (m/s)^2
+DRIBBLE_SMOOTH_SECONDS = 1.0  # the ball velocity the dribble rewards judge is smoothed over this
 DRIBBLE_TARGET_DISTANCE = 50.0  # m: the point the direction aims at
 BALL_BUFFER = 9  # ball positions kept: up to 160 ms old
 BALL_STILL_SPEED = 1e-2  # m/s; theirs 1e-4 (a MuJoCo ball at rest creeps more)
@@ -396,11 +397,12 @@ class BKickCommand(CommandTerm):
         # dribble
         self.dribble, self.touched = z(dtype=torch.bool), z(dtype=torch.bool)
         self.dribble_speed = z()
+        self.ball_vel_smooth = z(2)  # the ball's velocity, smoothed over DRIBBLE_SMOOTH_SECONDS
         self.dribble_hold, self.dribble_end = z(dtype=torch.long), z(dtype=torch.long)
         # Sums over all envs, for checks: steps count from a ball's first touch.
         self.dribble_totals = dict.fromkeys(
             ("steps", "near_steps", "along_speed", "target_speed", "velocity_error", "touches", "balls",
-             "untouched", "lost"), 0.0)
+             "untouched", "lost", "smooth_error"), 0.0)
         # observation of the ball
         self.ball_buffer = z(BALL_BUFFER, 3)  # world positions, newest last
         self.ball_age = z(dtype=torch.long)  # policy steps the observed ball is old
@@ -932,21 +934,28 @@ class BKickCommand(CommandTerm):
                                            * (1.0 - ((speed - 0.3) / 0.7).clamp(0.0, 1.0)) * (~kicked).float())
         r["ball_sole_yaw"] = inside * self.sole_yaw_ratio * (d > 0).float()
         r["ball_walk_speed"] = self._walk_speed_reward(k, d, direction)
+        self.ball_vel_smooth += (self._env.step_dt / DRIBBLE_SMOOTH_SECONDS) * (k["ball_vel"][:, :2] - self.ball_vel_smooth)
         self._dribble_rewards(k)
 
     def _dribble_rewards(self, k) -> None:
-        """dribble_velocity: the ball's velocity against the requested one, 0
-        for a ball at rest, 1 on the request, negative the wrong way; only
-        while the ball is near the feet. dribble_near: the ball is near.
-        dribble_progress: the ball's speed along the request as a share of the
-        requested speed, less the speed above it and the speed sideways; it
-        grows with every bit of speed, where dribble_velocity is flat far from
-        the request (dribble_v0 rolled the ball at 55 % of the request)."""
+        """Both velocity rewards judge the ball's velocity smoothed over
+        DRIBBLE_SMOOTH_SECONDS: a robot dribbles by taps, after each the ball
+        is faster than asked and then slows, and it is the mean that counts.
+        (On the velocity of the moment, dribble_v0 and v1 rolled the ball at
+        55-60 % of the request; v1's dribble_progress summed to nothing, the
+        fast and sideways moments after a tap cancelling the rest.)
+        dribble_velocity: against the requested velocity, 0 for a ball at
+        rest, 1 on the request, negative the wrong way. dribble_progress: the
+        speed along the request as a share of the requested speed, less the
+        speed above it and the speed sideways; it grows with every bit of
+        speed, where dribble_velocity is flat far from the request. Both only
+        while the ball is near the feet. dribble_near: the ball is near."""
         r, dribble = self.rew, self.dribble
         unit = torch.stack([torch.cos(self.global_direction), torch.sin(self.global_direction)], dim=1)
-        vel = k["ball_vel"][:, :2]
+        raw, vel = k["ball_vel"][:, :2], self.ball_vel_smooth
         wanted = self.dribble_speed
         error = torch.linalg.norm(vel - wanted.unsqueeze(1) * unit, dim=1)
+        raw_error = torch.linalg.norm(raw - wanted.unsqueeze(1) * unit, dim=1)
         at_rest = torch.exp(-torch.square(wanted) / DRIBBLE_VELOCITY_SIGMA)
         track = ((torch.exp(-torch.square(error) / DRIBBLE_VELOCITY_SIGMA) - at_rest) / (1.0 - at_rest)).clamp(min=-1.0)
         distance = torch.linalg.norm(k["ball_pos"][:, :2] - k["origin"][:, :2], dim=1)
@@ -963,13 +972,14 @@ class BKickCommand(CommandTerm):
         within = active * (distance < DRIBBLE_NEAR[1]).float()
         self.metrics["dribble_steps"] += active
         self.metrics["dribble_near_steps"] += within
-        self.metrics["dribble_velocity_error"] += active * error
+        self.metrics["dribble_velocity_error"] += active * raw_error
         t = self.dribble_totals
         t["steps"] += float(active.sum())
         t["near_steps"] += float(within.sum())
-        t["along_speed"] += float((active * (vel * unit).sum(dim=1)).sum())
+        t["along_speed"] += float((active * (raw * unit).sum(dim=1)).sum())
         t["target_speed"] += float((active * wanted).sum())
-        t["velocity_error"] += float((active * error).sum())
+        t["velocity_error"] += float((active * raw_error).sum())
+        t["smooth_error"] += float((active * error).sum())
 
     def _walk_target(self, k, direction) -> torch.Tensor:
         """Where to walk (trunk-yaw frame): the kick pose, a little to one

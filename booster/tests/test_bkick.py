@@ -192,13 +192,26 @@ class BKickTest(unittest.TestCase):
             k["ball_pos"] = torch.cat([k["origin"][:, :2] + 0.4, torch.zeros(n, 1)], dim=1)
             for factor, expected in ((0.0, 0.0), (1.0, 1.0)):
                 k["ball_vel"] = (factor * 0.6 * unit).repeat(n, 1)
+                term.ball_vel_smooth[:] = k["ball_vel"][:, :2]  # the rewards judge the smoothed velocity
                 term._dribble_rewards(k)
                 self.assertTrue(torch.allclose(term.rew["dribble_velocity"], torch.full((n,), expected), atol=1e-5))
                 self.assertTrue(torch.allclose(term.rew["dribble_progress"], torch.full((n,), expected), atol=1e-5))
             k["ball_vel"] = (0.5 * 0.6 * unit).repeat(n, 1)  # half the speed: half the progress
+            term.ball_vel_smooth[:] = k["ball_vel"][:, :2]
             term._dribble_rewards(k)
             self.assertTrue(torch.allclose(term.rew["dribble_progress"], torch.full((n,), 0.5), atol=1e-5))
             k["ball_vel"] = (-0.6 * unit).repeat(n, 1)
+            term.ball_vel_smooth[:] = k["ball_vel"][:, :2]
+            term._dribble_rewards(k)
+            self.assertTrue((term.rew["dribble_velocity"] < -0.05).all())
+            # Taps: the ball is at 0.9 and then 0.3 m/s, 0.6 on average: full reward.
+            term.ball_vel_smooth[:] = (0.6 * unit[:2]).repeat(n, 1)
+            k["ball_vel"] = (0.9 * unit).repeat(n, 1)
+            term._dribble_rewards(k)
+            self.assertTrue(torch.allclose(term.rew["dribble_velocity"], torch.ones(n), atol=1e-5))
+            self.assertTrue(torch.allclose(term.rew["dribble_progress"], torch.ones(n), atol=1e-5))
+            k["ball_vel"] = (-0.6 * unit).repeat(n, 1)
+            term.ball_vel_smooth[:] = k["ball_vel"][:, :2]
             term._dribble_rewards(k)
             self.assertTrue((term.rew["dribble_velocity"] < -0.05).all())
             self.assertTrue(torch.allclose(term.rew["dribble_progress"], torch.full((n,), -1.0), atol=1e-5))
