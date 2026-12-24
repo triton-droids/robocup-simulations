@@ -218,6 +218,21 @@ class BKickTest(unittest.TestCase):
             k["ball_pos"] = torch.cat([k["origin"][:, :2] + 2.0, torch.zeros(n, 1)], dim=1)  # far: no reward
             term._dribble_rewards(k)
             self.assertTrue((term.rew["dribble_velocity"] == 0).all() and (term.rew["dribble_near"] == 0).all())
+            # Near a dribbled ball the walk reward pays for the requested ball
+            # speed and a margin; near a ball to kick, for 0.5 m/s.
+            k = dict(term.kin)
+            direction = term.global_direction - k["yaw"]
+            term.close[:] = 0.0
+            term.ball_rel[:] = torch.tensor([0.3, 0.0])
+            term.filtered_ang_vel[:] = 0.0
+            term.dribble_speed[:] = 0.8
+            target = term._walk_target(k, direction)
+            term.filtered_lin_vel[:, :2] = 0.9 * target / target.norm(dim=1, keepdim=True)
+            paid = {}
+            for dribble in (True, False):
+                term.dribble[:] = dribble
+                paid[dribble] = term._walk_speed_reward(k, torch.zeros(n), direction)
+            self.assertTrue((paid[True] > paid[False] + 0.1).all(), (paid[True], paid[False]))
         env.close()
 
         # Without dribble requests nothing changes: input 49 stays 0.

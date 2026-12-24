@@ -127,6 +127,7 @@ DRIBBLE_TURN_SIGMA = 1.0  # rad: the change of direction at a new request
 DRIBBLE_REARM = 10  # steps after a touch until the next one is detected
 DRIBBLE_NEAR = (0.7, 1.2)  # m from the feet: full reward within the first, none beyond the second
 DRIBBLE_VELOCITY_SIGMA = 0.15  # (m/s)^2
+DRIBBLE_WALK_MARGIN = 0.2  # m/s above the requested ball speed that the walk reward pays near a dribbled ball
 DRIBBLE_SMOOTH_SECONDS = 1.0  # the ball velocity the dribble rewards judge is smoothed over this
 DRIBBLE_TARGET_DISTANCE = 50.0  # m: the point the direction aims at
 BALL_BUFFER = 9  # ball positions kept: up to 160 ms old
@@ -1020,7 +1021,13 @@ class BKickCommand(CommandTerm):
         turn = w.abs() * turn
         turn = turn * torch.where(turn < 0, 1.0, too_much_rotation)
         far = torch.where((self.close < 1.0) & (torch.linalg.norm(self.ball_rel, dim=1) < 0.6), 0.0, 1.0)
-        cap = CLIP_SPEED_NEAR_BALL * (1.0 - far) + 3.0 * far
+        # Near the ball the paid speed is capped for a kick. A dribbled ball is
+        # no faster than the robot behind it, so there the cap is the requested
+        # ball speed and a margin (with the kick's cap, dribble_v0 to v2 rolled
+        # the ball at 0.36-0.39 m/s whatever was asked).
+        near_cap = torch.where(self.dribble, (self.dribble_speed + DRIBBLE_WALK_MARGIN).clamp(min=CLIP_SPEED_NEAR_BALL),
+                               CLIP_SPEED_NEAR_BALL)
+        cap = near_cap * (1.0 - far) + 3.0 * far
         speed = torch.where((walk < 0).unsqueeze(1), v.abs(), torch.minimum(v.abs(), cap.unsqueeze(1)))
         turn = torch.where(turn < 0, turn, torch.minimum(turn.abs(), 3.0 * ((far - 0.5) * 2).clamp(min=0.0)))
         return torch.linalg.norm(speed, dim=1) * walk + turn
