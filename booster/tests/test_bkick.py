@@ -187,6 +187,7 @@ class BKickTest(unittest.TestCase):
             n = term.num_envs
             term.dribble[:] = True
             term.global_direction[:] = 0.5
+            term.dribble_grace[:] = 0
             term.dribble_speed[:] = 0.6
             unit = torch.tensor([math.cos(0.5), math.sin(0.5), 0.0])
             k["ball_pos"] = torch.cat([k["origin"][:, :2] + 0.4, torch.zeros(n, 1)], dim=1)
@@ -215,6 +216,10 @@ class BKickTest(unittest.TestCase):
             term._dribble_rewards(k)
             self.assertTrue((term.rew["dribble_velocity"] < -0.05).all())
             self.assertTrue(torch.allclose(term.rew["dribble_progress"], torch.full((n,), -1.0), atol=1e-5))
+            term.dribble_grace[:] = 10  # just after a new direction: no penalty
+            term._dribble_rewards(k)
+            self.assertTrue((term.rew["dribble_velocity"] == 0).all() and (term.rew["dribble_progress"] == 0).all())
+            term.dribble_grace[:] = 0
             k["ball_pos"] = torch.cat([k["origin"][:, :2] + 2.0, torch.zeros(n, 1)], dim=1)  # far: no reward
             term._dribble_rewards(k)
             self.assertTrue((term.rew["dribble_velocity"] == 0).all() and (term.rew["dribble_near"] == 0).all())
