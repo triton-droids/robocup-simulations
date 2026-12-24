@@ -1,0 +1,37 @@
+B-Human's K1 networks (RoboCup 2026, Humanoid League Middle division), copied
+from https://github.com/bhuman/BHumanCodeRelease
+commit 8ab2b6e5148edf13768c738d90f9d1da2049e897 (master) on 2026-12-21.
+Not modified.
+
+  K1_walk.onnx             Config/NeuralNets/Walk/K1_walk.onnx          walk, 344 in, 13 out
+  K1_kick_inner.onnx       Config/NeuralNets/Walk/K1_kick_inner.onnx    their current kick, 59 in, 13 out
+  K1_kick_inner_soft.onnx  Config/NeuralNets/Walk/K1_kick_inner_soft.onnx  the older, softer kick
+
+How their robot code feeds them (inputs, outputs, gains, arm pose) is in
+Src/Modules/MotionControl/WalkingEngine/WalkingEngine.cpp and
+Config/Robots/Default/K1/{walkingEngine,motorParameters}.cfg of the same
+commit; booster/bhuman_k1.py reproduces it. Their release notes say the
+walk and kick were trained with booster_gym, and that their code needs K1
+firmware 1.7.1.
+
+License: B-Human's (License.md in this folder): redistribution allowed with
+the copyright notice and the acknowledgment "This product includes software
+developed by B-Human (http://www.b-human.de)". Anything of theirs we show in
+a qualification video must also be declared in our TDP.
+
+B-Human's K1 training checkpoints, copied from
+https://github.com/bhuman/IsaacGymRL commit c3fed81, pre-trained/WalkAndKick/
+on 2026-12-22. Not modified. License: Apache-2.0 (their training code is a
+fork of Booster's booster_gym).
+
+  K1_kick_inner.pth           the trained kick (the network of K1_kick_inner.onnx, with
+                              its critic): actor 59-256-128-128-13, critic 75-256-256-128-1
+  K1_walk_start_for_kick.pth  the walk their kick training starts from, same sizes
+  K1_walk.pth                 the trained walk (the network of K1_walk.onnx, with its
+                              critic): actor 344-256-128-128-13, critic 359-256-256-128-1
+
+booster/k1_mjlab/bkick.py ports the environment the kick was trained in
+(envs/t1_ball.py, envs/K1_Ball.yaml); docs/bhuman-kick-spec.md describes it.
+booster/k1_mjlab/bwalk.py ports the walk's (envs/t1.py, envs/K1.yaml).
+Training on from these checkpoints is B-Human's work continued: declare it
+in the TDP.

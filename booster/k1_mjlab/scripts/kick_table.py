@@ -43,9 +43,22 @@ and over kicks that fell.
 
 --sim mujoco runs the same rows in plain MuJoCo (booster/k1_walk.py, the
 sim2sim check) instead of mjlab: --runs-per-row single-env runs per row,
-spread over --workers processes, no-fall only (no ball), the walk times
-seeded. A fall uses mjlab's criteria (trunk tilt > 70 deg or trunk below
-0.30 m).
+spread over --workers processes, the walk times seeded. A fall uses mjlab's
+criteria (trunk tilt > 70 deg or trunk below 0.30 m). With --ball the
+ball goes where the clip's strike meets it, as in mjlab; "hit" is then the
+ball moving more than 1 cm (plain MuJoCo has no contact sensor), and the
+envs that fell before the kick count as falls.
+
+--policy bhuman runs B-Human's K1 walk and kick instead of ours
+(booster/bhuman_k1.py; plain MuJoCo and a real ball, implied): walk at the
+row's speed with their walk, stop, then their ball (size 3: 0.095 m,
+0.3 kg) appears at --ball-offset in the robot frame and their kick
+network walks up to it and kicks it straight ahead. --bhuman-kick picks
+their current kick ("inner", strong: target 3.4 m/s) or the old one
+("soft"). The kick ends --after-s after the ball first moves, or after
+--kick-s without a touch. Not in their table: the stance gate and the
+stance error (their kick has no clip). Also in the json: time_to_hit, s
+from the ball appearing to its first move.
 
 --stance-gate: when the stop ends, the kick starts only once the feet stand
 as in the clip's first frame; otherwise the robot re-steps (0.4 m/s for
@@ -264,33 +277,52 @@ def evaluate_row(args, fraction: float) -> dict:
 _MJ = {}
 
 
-def _mujoco_run(job) -> tuple[bool, float, int, float]:
+def _bhuman_run(job: dict) -> dict:
+    """One plain-MuJoCo kick by B-Human's policies (bhuman_k1.run_kick)."""
+    import bhuman_k1 as B
+
+    key = ("bhuman", job["bhuman_kick"])
+    if key not in _MJ:  # one sim and policy per worker
+        _MJ[key] = (*B.make_bhuman_sim(), B.BHumanK1(job["bhuman_kick"]))
+    model, data, bh = _MJ[key]
+    r = B.run_kick(model, data, bh, job["vx"], job["walk_s"], job["stop_s"], job["ball_offset"],
+                   job["kick_s"], job["after_s"], ankle_linkage=job.get("ankle_linkage", False))
+    return {**r, "resteps": 0, "stance_error": float("nan")}
+
+
+def _mujoco_run(job: dict) -> dict:
     """One plain-MuJoCo kick: walk, stop, (stance gate,) kick, stand.
-    (fell, speed at kick, re-steps, |stance error| at the kick)."""
+    fell, speed_at_kick, resteps, stance_error (|.| at the kick, m) and,
+    with a ball, hit, ball_speed (peak), dir_error_deg (nan when it moved
+    under 5 cm)."""
+    if job["policy"] == "bhuman":
+        return _bhuman_run(job)
     import math
 
     import k1_walk as K
     import numpy as np
 
-    checkpoint, vx, walk_s, stop_s, after_s, gate = job
+    checkpoint, vx, after_s, ball = job["checkpoint"], job["vx"], job["after_s"], job["ball"]
     if checkpoint not in _MJ:  # one sim and policy per worker
         model, data = K.make_sim(ball=True)
-        policy = K.K1KickPolicy(checkpoint)
-        policy.physical_ball = False
-        _MJ[checkpoint] = (model, data, policy)
+        _MJ[checkpoint] = (model, data, K.K1KickPolicy(checkpoint))
     model, data, policy = _MJ[checkpoint]
+    policy.physical_ball = ball
     K.reset_robot(model, data)
     policy.reset()
     tilt_limit = -math.cos(math.radians(70.0))
+    nan = float("nan")
+    result = {"fell": True, "hit": False, "ball_speed": nan, "dir_error_deg": nan}
 
     def down() -> bool:
         return K.projected_gravity(data.qpos[3:7].astype(np.float32))[2] > tilt_limit or data.qpos[2] < 0.30
 
-    for steps, cmd in ((round(walk_s / K.POLICY_DT), (vx, 0.0, 0.0)), (round(stop_s / K.POLICY_DT), (0.0, 0.0, 0.0))):
+    for steps, cmd in ((round(job["walk_s"] / K.POLICY_DT), (vx, 0.0, 0.0)),
+                       (round(job["stop_s"] / K.POLICY_DT), (0.0, 0.0, 0.0))):
         for _ in range(steps):
             K.pd_step(model, data, policy.step(data, cmd))
-    resteps, err = 0, float("nan")
-    if gate:
+    resteps, err = 0, nan
+    if job["stance_gate"]:
         resteps, err = K.stance_gate_steps(model, data, policy)
     else:
         from k1_mjlab import stance_gate as G
@@ -298,15 +330,31 @@ def _mujoco_run(job) -> tuple[bool, float, int, float]:
         feet = [model.body(b).id for b in G.FEET]
         err = float(G.stance_error(data.xpos[feet[0]], data.xpos[feet[1]], data.qpos[3:7],
                                    G.clip_stance_dx(policy.clip)))
-    speed = float(np.linalg.norm(data.qvel[:2]))
+    result.update(speed_at_kick=float(np.linalg.norm(data.qvel[:2])), resteps=resteps, stance_error=abs(err))
     if down():
-        return True, speed, resteps, abs(err)
+        return result
     policy.start_kick(model, data)
+    q = policy.align_quat[0]
+    kick_dir = policy.clip.bearing_w + math.atan2(2 * q[0] * q[3], 1 - 2 * q[3] ** 2)
+    start = data.qpos[K.NQ:K.NQ + 2].copy()
+    peak = 0.0
     for _ in range(policy.clip.num_frames + round(after_s / K.POLICY_DT)):
         K.pd_step(model, data, policy.step(data, (0.0, 0.0, 0.0)))
         if down():
-            return True, speed, resteps, abs(err)
-    return False, speed, resteps, abs(err)
+            break
+        if ball and np.linalg.norm(data.qpos[K.NQ:K.NQ + 2] - start) > 0.01:
+            result["hit"] = True
+            peak = max(peak, float(np.linalg.norm(data.qvel[K.NV:K.NV + 2])))
+    else:
+        result["fell"] = False
+    if ball:
+        travel = data.qpos[K.NQ:K.NQ + 2] - start
+        if result["hit"]:
+            result["ball_speed"] = peak
+        if np.linalg.norm(travel) > 0.05:
+            angle = math.degrees(math.atan2(travel[1], travel[0]) - float(kick_dir))
+            result["dir_error_deg"] = abs((angle + 180) % 360 - 180)
+    return result
 
 
 def evaluate_row_mujoco(args, fraction: float) -> dict:
@@ -318,26 +366,37 @@ def evaluate_row_mujoco(args, fraction: float) -> dict:
 
     vx = fraction * VX_RANGE[1]
     rng = random.Random(args.seed + round(1000 * fraction))
-    jobs = [(args.checkpoint, vx, args.walk_s + args.walk_jitter * rng.random(), args.stop_s, args.after_s,
-             args.stance_gate) for _ in range(args.runs_per_row)]
+    jobs = [{"policy": args.policy, "checkpoint": args.checkpoint, "vx": vx,
+             "walk_s": args.walk_s + args.walk_jitter * rng.random(), "stop_s": args.stop_s,
+             "after_s": args.after_s, "stance_gate": args.stance_gate, "ball": args.ball,
+             "bhuman_kick": args.bhuman_kick, "ball_offset": tuple(args.ball_offset), "kick_s": args.kick_s,
+             "ankle_linkage": args.ankle_linkage}
+            for _ in range(args.runs_per_row)]
     with mp.get_context("spawn").Pool(args.workers) as pool:
         results = pool.map(_mujoco_run, jobs, chunksize=4)
-    fell = [r[0] for r in results]
-    speeds = [r[1] for r in results]
-    resteps = [r[2] for r in results]
     nan = float("nan")
 
     def mean(values):
+        values = [v for v in values if not math.isnan(v)]
         return sum(values) / len(values) if values else nan
 
-    return {
-        "fraction": fraction, "walk_vx": vx, "kicks": len(jobs), "fell_before": 0,
-        "no_fall": 1.0 - sum(fell) / len(jobs), "hit": nan, "ball_speed": nan, "dir_error_deg": nan,
-        "speed_at_kick": mean(speeds),
-        "stance_error_up": mean([r[3] for r in results if not r[0]]),
-        "stance_error_fell": mean([r[3] for r in results if r[0]]),
+    n = len(jobs)
+    hits = [r for r in results if r["hit"]]
+    resteps = [r["resteps"] for r in results]
+    row = {
+        "fraction": fraction, "walk_vx": vx, "kicks": n, "fell_before": 0,
+        "no_fall": 1.0 - sum(r["fell"] for r in results) / n,
+        "hit": len(hits) / n if args.ball else nan,
+        "ball_speed": mean([r["ball_speed"] for r in hits]),
+        "dir_error_deg": mean([r["dir_error_deg"] for r in results]),
+        "speed_at_kick": mean([r["speed_at_kick"] for r in results]),
+        "stance_error_up": mean([r["stance_error"] for r in results if not r["fell"]]),
+        "stance_error_fell": mean([r["stance_error"] for r in results if r["fell"]]),
         "resteps_mean": mean(resteps), "resteps_max": float(max(resteps)),
     }
+    if args.policy == "bhuman":
+        row["time_to_hit"] = mean([r["time_to_hit"] for r in hits])
+    return row
 
 
 def render(result: dict, out: Path) -> None:
@@ -360,9 +419,14 @@ def render(result: dict, out: Path) -> None:
     lab = LABELS
     cols = columns(lab)
 
-    md = [f"{result['checkpoint']} ({result['num_envs']} envs per row, walk {result['walk_s']} s, "
-          f"stop {result['stop_s']} s{', stance gate' if result.get('stance_gate') else ''}, "
-          f"{'real ball' if with_ball else 'no ball'}, "
+    mujoco_sim = result.get("sim") == "mujoco"
+    per_row = (f"{result['runs_per_row']} runs" if mujoco_sim and "runs_per_row" in result
+               else f"{result['num_envs']} envs")
+    ball = "no ball" if not with_ball else "real ball"
+    if with_ball and result.get("ball_radius"):
+        ball += f" r {result['ball_radius']:.3f} m"
+    md = [f"{result['checkpoint']} ({per_row} per row, walk {result['walk_s']} s, "
+          f"stop {result['stop_s']} s{', stance gate' if result.get('stance_gate') else ''}, {ball}, "
           f"{'plain MuJoCo' if result.get('sim') == 'mujoco' else 'mjlab'})", "",
           "| " + " | ".join([lab["state"], *cols]) + " |", "|" + "---|" * (len(cols) + 1)]
     for r in rows:
@@ -412,12 +476,23 @@ def main() -> None:
     p.add_argument("--stop-s", type=float, default=1.0, help="seconds of stop between the walk and the kick")
     p.add_argument("--ball", action="store_true", help="a real ball, and the ball columns")
     p.add_argument("--sim", choices=("mjlab", "mujoco"), default="mjlab",
-                   help="mujoco: plain MuJoCo (k1_walk.py), no-fall only")
+                   help="mujoco: plain MuJoCo (k1_walk.py)")
+    p.add_argument("--policy", choices=("ours", "bhuman"), default="ours",
+                   help="bhuman: B-Human's walk and kick (bhuman_k1.py); implies --sim mujoco --ball")
+    p.add_argument("--bhuman-kick", choices=("inner", "soft"), default="inner",
+                   help="--policy bhuman: their current (strong) kick or the old soft one")
+    p.add_argument("--ball-offset", type=float, nargs=2, default=(0.5, 0.0), metavar=("X", "Y"),
+                   help="--policy bhuman: where the ball appears, robot frame (m)")
+    p.add_argument("--kick-s", type=float, default=6.0,
+                   help="--policy bhuman: seconds the kick may take to reach the ball")
     p.add_argument("--walk-jitter", type=float, default=1.0,
                    help="each kick walks a random time in [--walk-s, --walk-s + this] s, so the "
                         "stop lands at different gait phases (0: every env stops at the same phase)")
     p.add_argument("--stance-gate", action="store_true",
                    help="re-step until the feet stand as in the clip before kicking (k1_mjlab/stance_gate.py)")
+    p.add_argument("--ankle-linkage", action="store_true",
+                   help="--policy bhuman: limit ankle torques as the real two-motor linkage does, "
+                        "at 80%% (k1_ankle.py); mjlab always does")
     p.add_argument("--video", action="store_true", help="mjlab: record env 0 of each row")
     p.add_argument("--runs-per-row", type=int, default=200, help="--sim mujoco: runs per row")
     p.add_argument("--workers", type=int, default=8, help="--sim mujoco: processes")
@@ -434,32 +509,53 @@ def main() -> None:
         render(json.loads(Path(args.render).read_text()), out)
         print(f"wrote {out}/kick_table.md, {out}/kick_table.png")
         return
+    if args.policy == "bhuman":
+        if args.stance_gate or args.video or args.checkpoint:
+            p.error("--policy bhuman takes no --stance-gate, --video or --checkpoint")
+        args.sim, args.ball = "mujoco", True
+        args.checkpoint = f"B-Human K1_kick_{args.bhuman_kick}.onnx"
+    elif args.ankle_linkage:
+        p.error("--ankle-linkage is for --policy bhuman (mjlab always applies it; our plain-MuJoCo "
+                "kick keeps Booster's lower per-joint ankle limits)")
     if not args.checkpoint:
         from k1_contract import KICK_POLICY
 
         args.checkpoint = str(KICK_POLICY)
-    if args.sim == "mujoco" and args.ball:
-        p.error("--sim mujoco measures no-fall only (no --ball)")
+    if args.sim == "mujoco" and args.video:
+        p.error("--video records mjlab only")
     if args.device is None:
         import torch
 
         args.device = "cuda:0" if torch.cuda.is_available() else "cpu"
 
+    ball_radius = None
+    if args.ball:
+        if args.policy == "bhuman":
+            from bhuman_k1 import BALL_SIZE
+
+            ball_radius = BALL_SIZE[0]
+        else:
+            from k1_mjlab.ball import BALL_RADIUS as ball_radius
     rows = []
     for fraction in args.speeds:
         r = evaluate_row_mujoco(args, fraction) if args.sim == "mujoco" else evaluate_row(args, fraction)
         rows.append(r)
         ball = (f"hit {100 * r['hit']:5.1f}%  ball {r['ball_speed']:.2f} m/s  "
                 f"dir err {r['dir_error_deg']:.1f} deg  " if args.ball else "")
+        stance = (f"time to hit {r['time_to_hit']:.2f} s" if args.policy == "bhuman" else
+                  f"stance error up {r['stance_error_up']:.3f} / fell {r['stance_error_fell']:.3f} m")
         print(f"{row_label(fraction):22s} no fall {100 * r['no_fall']:5.1f}%  {ball}"
               f"(kicks {r['kicks']}, fell before {r['fell_before']}, speed at kick {r['speed_at_kick']:.2f} m/s, "
-              f"stance error up {r['stance_error_up']:.3f} / fell {r['stance_error_fell']:.3f} m"
+              f"{stance}"
               + (f", re-steps mean {r['resteps_mean']:.2f} max {r['resteps_max']:.0f}" if args.stance_gate else "")
               + ")",
               flush=True)
-    result = {"checkpoint": args.checkpoint, "num_envs": args.num_envs, "walk_s": args.walk_s,
+    result = {"checkpoint": args.checkpoint, "num_envs": args.num_envs, "runs_per_row": args.runs_per_row, "walk_s": args.walk_s,
               "stop_s": args.stop_s, "after_s": args.after_s, "seed": args.seed, "ball": args.ball, "sim": args.sim,
-              "stance_gate": args.stance_gate,
+              "stance_gate": args.stance_gate, "policy": args.policy, "ball_radius": ball_radius,
+              **({"bhuman_kick": args.bhuman_kick, "ball_offset": list(args.ball_offset), "kick_s": args.kick_s,
+                  "ankle_linkage": args.ankle_linkage}
+                 if args.policy == "bhuman" else {}),
               "rows": rows}
     (out / "kick_table.json").write_text(json.dumps(result, indent=2))
     render(result, out)

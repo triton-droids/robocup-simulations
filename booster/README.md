@@ -15,12 +15,21 @@ was trained with a size 1 ball on a flat floor.
 | `assets/K1/K1_22dof.xml` + `meshes/` | K1 MuJoCo model, 22 joints | `booster_assets` (BSD-3), see `UPSTREAM.txt` |
 | `policies/k1_walk.pt` | Booster's pre-trained K1 walking policy (TorchScript) | `booster_deploy` (Apache-2.0), see `UPSTREAM.txt` |
 | `policies/k1_kick.pt` | The current kick policy (gated: walk part = `k1_walk.pt`), on clip `kick_R_p000_t01_swing15` | ours, see `policies/UPSTREAM.txt` |
+| `policies/k1_kick_aim.pt` | The aimed kick: same clip, follows the aim input (±15°); needs the ball seen through the kick, so not the default | ours, see `policies/UPSTREAM.txt` |
 | `policies/k1_kick_v1.pt`, `*_critic*.pt` | The first kick (clip `kick_R_p000_t01`) and the critics training starts from | ours |
+| `policies/bhuman/*.onnx` | B-Human's K1 walk and kicks (RoboCup 2026), to compare with ours | B-Human (their license), see `policies/bhuman/UPSTREAM.txt` |
+| `bhuman_k1.py` | Runs B-Human's networks in MuJoCo, fed as their robot code feeds them | ours, from B-Human's `WalkingEngine.cpp` |
+| `deploy_sim.py` | Rehearses a `booster_deploy` task in MuJoCo, headless, with the robot's code path; `--hang` welds the trunk (gantry), `--track` prints per-joint tracking and torque | ours |
+| `walk_robustness.py` | Booster's walk against B-Human's under latency, friction, mass, gain, push and sensor errors | ours |
+| `k1_ankle.py` | The real ankle's two-motor linkage as torque limits (80 % of peak): table from Booster's parallel model, numpy and torch; `--report` | ours |
+| `sysid/record.py` | Runs on the robot: records `/low_state` and `/joint_ctrl` (subscribes only) for system identification | ours |
+| `sysid/fit.py` | Fits armature, damping, friction, kp scale per joint and the latency to a recording; `--write-mjcf` | ours |
 | `k1_contract.py` | The policy contract: joint order, default pose, gains, scales | ours, from `booster_deploy` |
 | `k1_walk.py` | Runs `k1_walk.pt` in MuJoCo with no dependency on `booster_deploy` | ours |
+| `k1_export.py` | Exports a kick policy and its clip for the robot (TorchScript + npz, no mjlab needed) | ours |
 | `k1_mjlab/` | The K1 as an mjlab training environment, and critic training for `k1_walk.pt` | ours |
 | `motions/*.pt` | Retargeted K1 kick clips (50 Hz), made from our own videos | ours, `~/UCSD/droid/models` (`kick.sh`) |
-| `tests/` | Checks that `k1_mjlab` matches the contract and `k1_walk.py` | ours |
+| `tests/` | Checks that `k1_mjlab` matches the contract and `k1_walk.py`, and the `booster_deploy` tasks in MuJoCo | ours |
 | `booster_deploy/` | Submodule: our fork of Booster's deployment code, runs policies on the robot | `triton-droids/booster_deploy` (Apache-2.0), forked at `7bb1462`, our work on branch `k1-kick` |
 
 After cloning, fetch the submodule with `git submodule update --init booster/booster_deploy`.
@@ -71,6 +80,37 @@ The headless run walks through standing, 0.5 and 1.0 m/s forward, 0.3 m/s
 sideways and a 1.0 rad/s turn. On 2026-12-12 it measured 0.40, 0.93 and 0.27 m/s
 and 1.07 rad/s, with no falls.
 
+## Export a kick for the robot
+
+`booster_deploy` runs a TorchScript or ONNX model with one input and one output,
+and has no mjlab. `k1_export.py` turns a kick policy and its clip into files
+that need only torch and numpy:
+
+```bash
+PYTHONPATH=booster mjlab/.venv/bin/python booster/k1_export.py      # policies/k1_kick.pt -> runs/export/
+```
+
+- `<policy>_actor.pt`, TorchScript: input 821 values = walk history (690, as
+  below) + the kick inputs (129, `k1_mjlab/kick.py`) + the mode one-hot
+  (`[1, 0]` walk, `[0, 1]` kick); output 20 actions. In walk mode it is
+  `k1_walk.pt` exactly, whatever the kick inputs hold. Its extra file
+  `meta.json` names the clip, the layout and the source's sha256.
+- `<clip>.npz`: the clip in `booster_deploy`'s `MotionLoader` format, plus
+  the ball where the striking foot meets it, the strike frame, the clip's
+  starting stance (for the stance gate) and the future frames.
+
+`KickReference` in `k1_export.py` computes the 129 kick inputs from the npz
+with torch alone: the reference for the robot-side policy. The tests
+(`tests/test_k1_export.py`) check the exported actor against `k1_walk.pt` and
+against `k1_walk.py`'s kick network, the npz against `KickClip`, the inputs
+against `K1KickPolicy`, and a whole kick run in MuJoCo from the exported files
+alone against `K1KickPolicy`.
+
+Open for the robot: the kick reads the ball in the robot's root frame
+(`ball_pos_b`). In simulation that comes from the true robot and ball
+positions; the robot has neither. It needs a ball position from the camera,
+or an estimate from the clip's reference root while the kick plays.
+
 ## Policy contract
 
 These are the inputs and outputs any policy must match to run on the K1 through
@@ -119,6 +159,12 @@ git -C mjlab checkout a982b2105607524dd5f3567e12ae6cbc325113de
 (cd mjlab && uv sync)                  # mjlab/.venv: torch, mujoco-warp, rsl-rl, ...
 ```
 
+`bhuman_k1.py` (B-Human's policies) also needs ONNX Runtime; its tests are skipped without it:
+
+```bash
+uv pip install --python mjlab/.venv/bin/python onnxruntime
+```
+
 This is not one of the ProtoMotions environments (`.venv-mujoco`, `.venv-newton`,
 `.venv-isaaclab`) in the top-level README: the two stacks pin different packages.
 
@@ -126,7 +172,7 @@ This is not one of the ProtoMotions environments (`.venv-mujoco`, `.venv-newton`
 export PYTHONPATH=booster MUJOCO_GL=disable
 ```
 ```bash
-mjlab/.venv/bin/python -m unittest discover -s booster/tests          # 43 checks
+mjlab/.venv/bin/python -m unittest discover -s booster/tests
 ```
 ```bash
 mjlab/.venv/bin/python -m k1_mjlab.scripts.check_walk                 # does k1_walk.pt walk here?
@@ -231,6 +277,54 @@ PYTHONPATH=booster mjlab/.venv/bin/python -m k1_mjlab.scripts.train \
 paper's suc@0.5 / suc@1.0) and how closely the ball's direction follows the
 aim (aim slope). Give the ball time to roll, e.g. `--walk-seconds 5`.
 
+### Kick for matches: randomized robot, league ball (`Booster-K1-Kick-Match`)
+
+The aimed kick, trained further for the real robot and the real ball. It starts from
+`policies/k1_kick_aim.pt`, whose actor and critic it loads, on that policy's clip.
+`K1_KICK_INIT` overrides the start. On top of the aimed kick it changes:
+
+- The aim range: ±30° (the aimed kick used ±15°).
+- The shooting rewards: at full weight from the start, with no ramp.
+- The ball: randomized as in walk, stop, kick (`ball_dr`).
+- Blind kicks: half of all kicks (`blind_probability` in `k1_mjlab/kick.py`).
+  - The actor is told the ball lies at the clip's nominal spot, relative to the clip's
+    reference root: no placement error, and it never moves.
+  - That is what the robot can compute with no perception and no state estimate.
+  - The critic sees the real ball.
+  - Our kick without this training falls after nearly every blind kick (`kick_benchmark.py`).
+- The robot: randomized by `add_robot_dr` in `k1_mjlab/env_cfg.py`; the constants are there.
+  - Actuator delay of 0–20 ms.
+  - Joint friction that brackets the per-joint values fitted on the gantry chirp (the MJCF has none).
+  - PD gains ×0.9–1.1.
+  - Foot-floor friction of 0.5–1.2. The feet get contact priority so that this value is used.
+  - Trunk mass ×0.9–1.15, and the trunk's centre of mass moved by up to 2–3 cm.
+  - Encoder bias of ±0.01 rad.
+  - Small pushes every 2–4 s.
+
+The ball size is set by `K1_BALL_SIZE`: 1 (default), 3 or 4. The league plays with size 3,
+so train this task with `K1_BALL_SIZE=3`. Set it again for every later command that touches
+the ball, such as `check_kick` and `kick_table`.
+
+A run is 3000 iterations. To run it on Antioch, follow the setup in the Antioch section below:
+
+```bash
+antioch session new --idle-timeout 2h
+antioch service exec --no-tty -- bash -c 'cd /workspace/project && export PYTHONPATH=/workspace/project/booster \
+    && export K1_BALL_SIZE=3 && mkdir -p runs && $MJLAB_PYTHON -u -m k1_mjlab.scripts.train Booster-K1-Kick-Match \
+    --env.scene.num-envs 4096 --agent.logger tensorboard --agent.run-name match_v1 2>&1 | tee runs/train_match_v1.log'
+antioch service cp sim:/workspace/project/logs/rsl_rl/k1_kick_match/<run> runs/antioch/k1_kick_match/<run>
+```
+
+Compare it with B-Human's kick in `kick_benchmark.py` (below), seen and blind. For a quick look
+on the size 3 ball, use `check_kick` with the run's last `model_*.pt`. A training
+checkpoint doesn't name its clip, so pass the clip with `K1_KICK_CLIP`. Without it,
+`check_kick` plays the wrong reference motion.
+
+```bash
+K1_BALL_SIZE=3 K1_KICK_CLIP=kick_R_p000_t01_swing15 PYTHONPATH=booster mjlab/.venv/bin/python -m k1_mjlab.scripts.check_kick \
+    --checkpoint runs/antioch/k1_kick_match/<run>/model_<last>.pt --walk-seconds 5
+```
+
 ### Kick, from walking: walk, stop, kick
 
 Each episode walks 1-4 s at one velocity command (vx, vy, wz), stops
@@ -291,6 +385,313 @@ PYTHONPATH=booster mjlab/.venv/bin/python -m k1_mjlab.scripts.check_kick --num-e
 DYLD_LIBRARY_PATH=$(mjlab/.venv/bin/python -c "import sysconfig; print(sysconfig.get_config_var('LIBDIR'))") \
 PYTHONPATH=booster mjlab/.venv/bin/mjpython -m k1_mjlab.scripts.teleop --checkpoint <model.pt>
 ```
+
+## B-Human's K1 walk and kick
+
+B-Human played RoboCup 2026's Middle division with the K1 and released their networks
+(`policies/bhuman/`). `bhuman_k1.py` runs them on our K1 model in plain
+MuJoCo, fed as their `WalkingEngine.cpp` feeds them: 12 leg joints, their
+offsets and gains, a gait phase whose frequency the network sets, and a kick
+network that takes over within 1.2 m of the ball, walks up to it and kicks
+it toward a given direction (no clip, no stance gate). What is assumed
+rather than copied is listed at the top of the file. Their ball is a size 3
+(0.095 m, 0.3 kg); ours (`k1_mjlab/ball.py`) is a size 1.
+
+```bash
+PYTHONPATH=booster mjlab/.venv/bin/python booster/bhuman_k1.py              # walk schedule
+PYTHONPATH=booster mjlab/.venv/bin/python booster/bhuman_k1.py --kick --vx 1.0 --video runs/bhuman/kick.mp4
+```
+
+The same kick table for theirs and ours, both in plain MuJoCo with a real ball
+(theirs: `--bhuman-kick soft` for their older kick, `--ball-offset` for where
+the ball appears):
+
+```bash
+PYTHONPATH=booster mjlab/.venv/bin/python -m k1_mjlab.scripts.kick_table --policy bhuman \
+    --out runs/kick_table/bhuman_inner
+PYTHONPATH=booster mjlab/.venv/bin/python -m k1_mjlab.scripts.kick_table --sim mujoco --ball \
+    --stance-gate --out runs/kick_table/k1_kick_mujoco_ball
+```
+
+### B-Human's kick training, ported (`Booster-K1-BKick`)
+
+B-Human published the training code of their K1 kick
+([bhuman/IsaacGymRL](https://github.com/bhuman/IsaacGymRL), Apache-2.0, IsaacGym). `k1_mjlab/bkick.py`
+is that environment in mjlab: one policy, no reference motion; the ball appears 0.4-1.5 m away at
+any bearing, still or rolling, and the robot walks to it and kicks it in a requested direction
+(the full circle) at a requested speed (0.55-3.46 m/s, or "strong"), three or four balls per
+episode. Same 59 inputs and 13 outputs as their robot code, so a policy trained here deploys
+through the `bhuman` task of `booster_deploy`. `docs/bhuman-kick-spec.md` describes their
+environment; the file's header lists what differs here.
+
+| Task | Starts from | Settings |
+|---|---|---|
+| `Booster-K1-BKick` | `policies/bhuman/K1_kick_inner.pth`, their trained kick | the last stage of their staged training |
+| `Booster-K1-BKick-Plus` | the same | the same, with our measured joint friction, our perception (ball sampled at 20-30 Hz, 0-100 ms late) and rolling balls from any side |
+| `Booster-K1-BKick-Rolling` | the same | Plus, and a third of the balls roll in toward the robot at 0.8-1.8 m/s from 1-2 m, to be kicked while moving |
+| `Booster-K1-BKick-Receive` | the same; meant to start from a run of ours | Rolling, and a touch that does not make a moving ball faster is a control touch, not the kick: the ball stays and is kicked next. In their environment any touch is the kick, so a pass that reaches the feet before the robot is ready counts as a kick in a random direction |
+| `Booster-K1-BKick-Dribble` | the same; meant to start from a run of ours (`K1_BKICK_INIT`) | Receive, and 60 % of the requests are a dribble: keep the ball rolling in a direction at 0.3-1.0 m/s and stay with it. The rest are kicks, often of the ball just dribbled |
+| `Booster-K1-BKick-From-Walk` | `policies/bhuman/K1_walk_start_for_kick.pth`, their walk | their first stage; the stages between are not automated |
+
+Check a policy (default: B-Human's own, the parity check of the port):
+
+```bash
+PYTHONPATH=booster mjlab/.venv/bin/python -m k1_mjlab.scripts.check_bkick --num-envs 64 --steps 1500
+PYTHONPATH=booster mjlab/.venv/bin/python -m k1_mjlab.scripts.check_bkick --noise --dr \
+    --checkpoint logs/rsl_rl/k1_bkick/<run>/model_3000.pt
+```
+
+It prints falls and kicks per minute, the direction error of the kicks, the speed of strong kicks,
+the speed error of the others and the share of right-foot kicks; kicks of a ball that was rolling
+(over 0.3 m/s before the kick) are also scored on their own. `--plus` and `--rolling` score under
+those tasks' conditions; `--receive` also prints the control touches per minute and the kicks that
+followed one.
+
+A dribble request uses the kick's inputs: the direction, the target speed input (now the ball speed
+to hold) and input 49 set to 1, which their kick never uses. So one network kicks and dribbles, and
+a run of the kick tasks is a valid start. The ball is not replaced after a touch, the direction and
+speed change every 3-8 s, and after 8-16 s the ball gets a new request. `check_bkick --dribble`
+makes every request a dribble and prints, from each ball's first touch on: the share of time the
+ball is within 1.2 m of the feet, the ball's mean speed along the requested direction next to the
+requested speed, the mean velocity error, touches per second and balls lost per minute.
+`--dribble 0.6` scores the task's own mix, kicks included. On the robot, input 49 and a held
+direction and speed still have to be sent by the deployment code.
+
+Train (Antioch, as for the match kick; `K1_BALL_SIZE` picks the ball, default size 3; we simulate
+size 4):
+
+```bash
+antioch session new --idle-timeout 2h
+antioch service exec --no-tty -- bash -c 'cd /workspace/project && export PYTHONPATH=/workspace/project/booster \
+    && export K1_BALL_SIZE=4 && mkdir -p runs && $MJLAB_PYTHON -u -m k1_mjlab.scripts.train Booster-K1-BKick-Plus \
+    --env.scene.num-envs 4096 --agent.logger tensorboard --agent.run-name plus_v1 2>&1 | tee runs/train_plus_v1.log'
+antioch service cp sim:/workspace/project/logs/rsl_rl/k1_bkick_plus/<run> runs/antioch/k1_bkick_plus/<run>
+antioch session release
+```
+
+A run starts from B-Human's kick unless `K1_BKICK_INIT` names another checkpoint: theirs or a
+`model_*.pt` of one of our runs, so runs chain (Plus, then Rolling from the Plus result). Antioch
+copies only `booster/` to the session, so put the checkpoint there first:
+
+```bash
+cp runs/antioch/k1_bkick_plus/<run>/model_2999.pt booster/policies/k1_bkick_plus_v1.pt
+antioch service exec --no-tty -- bash -c 'cd /workspace/project && export PYTHONPATH=/workspace/project/booster \
+    && export K1_BALL_SIZE=4 K1_BKICK_INIT=/workspace/project/booster/policies/k1_bkick_plus_v1.pt \
+    && mkdir -p runs && $MJLAB_PYTHON -u -m k1_mjlab.scripts.train Booster-K1-BKick-Rolling \
+    --env.scene.num-envs 4096 --agent.logger tensorboard --agent.run-name rolling_v1 2>&1 | tee runs/train_rolling_v1.log'
+```
+
+The log's line `[bkick] training starts from ...` names the checkpoint that was used.
+
+The dribble run is the same command with `Booster-K1-BKick-Dribble`, the Rolling result as
+`K1_BKICK_INIT` and its own run name; its logs go to `logs/rsl_rl/k1_bkick_dribble/`.
+
+Score the result under the same conditions, next to B-Human's own kick (the default checkpoint):
+
+```bash
+K1_BALL_SIZE=4 PYTHONPATH=booster mjlab/.venv/bin/python -m k1_mjlab.scripts.check_bkick --plus
+K1_BALL_SIZE=4 PYTHONPATH=booster mjlab/.venv/bin/python -m k1_mjlab.scripts.check_bkick --plus \
+    --checkpoint runs/antioch/k1_bkick_plus/<run>/model_2999.pt
+```
+
+Everything trained from B-Human's checkpoints or with this environment is declared in the TDP.
+
+### B-Human's walk training, ported (`Booster-K1-BWalk`)
+
+`k1_mjlab/bwalk.py` is their walk training environment (IsaacGymRL task `K1`: `envs/t1.py`,
+`envs/K1.yaml`) in mjlab, as `bkick.py` is for the kick: the same 344 inputs (10-step history),
+13 outputs, velocity commands (forward -1 to 2 m/s, sideways +-1 m/s, turn +-1.5 rad/s, a tenth
+of them "stand"), rewards, noise, pushes and randomization, on our robot model with their
+real-robot gains. Training starts from their trained walk (`policies/bhuman/K1_walk.pth`, the
+network of `K1_walk.onnx` with its critic) and uses their left-right symmetry (mirrored samples
+and a symmetry loss, through rsl_rl's symmetry extension). The module docstrings of `bwalk.py`
+and `bwalk_cfg.py` list what differs from their training. The ground is flat unless the task is
+`-Rough`: `k1_mjlab/rough.py` builds their rough ground (half of the patches random heights of
++-5 cm, half 1-2 cm steps).
+
+| Task | Starts from | Conditions |
+|---|---|---|
+| `Booster-K1-BWalk` | their walk (`K1_walk.pth`) | Their environment: joint friction 0-2 N m on every leg joint |
+| `Booster-K1-BWalk-Plus` | the same | Joint friction per joint from our gantry fit |
+| `Booster-K1-BWalk-Rough` | the same | Plus, on rough ground as in their training |
+
+Train (Antioch, as for the kick). `K1_BWALK_INIT` names another checkpoint to start from: theirs
+or a `model_*.pt` of one of our runs, copied under `booster/` as for the kick.
+
+```bash
+antioch session new --idle-timeout 2h
+antioch service exec --no-tty -- bash -c 'cd /workspace/project && export PYTHONPATH=/workspace/project/booster \
+    && mkdir -p runs && $MJLAB_PYTHON -u -m k1_mjlab.scripts.train Booster-K1-BWalk-Plus \
+    --env.scene.num-envs 4096 --agent.logger tensorboard --agent.run-name walk_plus_v1 2>&1 | tee runs/train_walk_plus_v1.log'
+antioch service cp sim:/workspace/project/logs/rsl_rl/k1_bwalk_plus/<run> runs/antioch/k1_bwalk_plus/<run>
+antioch session release
+```
+
+Score a walk at fixed commands (stand, forward 0.5-2.0 m/s, back, sideways, turn, a curve), next
+to B-Human's own (the default checkpoint):
+
+```bash
+PYTHONPATH=booster mjlab/.venv/bin/python -m k1_mjlab.scripts.check_bwalk            # no noise, no randomization
+PYTHONPATH=booster mjlab/.venv/bin/python -m k1_mjlab.scripts.check_bwalk --plus \
+    --checkpoint runs/antioch/k1_bwalk_plus/<run>/model_2999.pt
+```
+
+It prints falls per robot-minute, the mean velocity error per axis and, per command, the velocity
+reached and the falls. `--plus` scores under the Plus task's conditions (noise, randomization,
+pushes); `--rough` puts the robots on the rough ground.
+
+## Kick benchmark: theirs against ours under the same conditions
+
+`kick_table` gives each kick its own setup, so its rows don't compare the two kicks:
+- B-Human's ball appears 0.5 m away and their network walks up to it.
+- Ours gets the ball placed exactly at its strike point, aims straight, on nominal physics.
+
+`kick_benchmark.py` runs every policy on the same trials. Each trial is drawn from the
+seed: the same placement error, walk time and physics sample for every policy. The grid:
+
+| Condition | Values |
+|---|---|
+| Ball | size 3, size 4 |
+| Start | standing; walking 0.5 m/s, then stopped for 1 s |
+| Aim | 0, ±15°, ±30° |
+| Placement error | ±10 cm in x and y, from each kick's own spot |
+| Physics | nominal; randomized as `Booster-K1-Kick-Match` trains (sysid joint friction, 0–20 ms delay, gains, foot friction, trunk mass and COM, ball) |
+
+Both kicks get the same model and the ankle linkage. Each kick runs in two modes:
+
+| Mode | What the kick is told about the ball |
+|---|---|
+| seen | the true ball, every step: perfect perception |
+| blind | the nominal spot, whatever the real ball does |
+
+Blind is B-Human's kick as deployed today: `k1_bhuman_kick` tells it the ball lies at
+(0.25, −0.05) m for 1 s. For ours, blind is the clip's nominal spot seen from the clip's
+reference root, which `Booster-K1-Kick-Match` trains on half the time.
+
+The scores:
+- no fall
+- hit
+- on target: aim error ≤ 10° and ball travel ≥ 1 m
+- ball speed
+- aim error
+- ball travel
+- time to hit
+
+A trial whose ball is placed touching the robot is left out of the scores.
+The file's docstring has the details.
+
+```bash
+PYTHONPATH=booster mjlab/.venv/bin/python booster/kick_benchmark.py --out runs/kick_benchmark/v1
+PYTHONPATH=booster mjlab/.venv/bin/python booster/kick_benchmark.py --policies bhuman ours \
+    --checkpoint booster/policies/k1_kick_aim.pt runs/antioch/k1_kick_match/<run>/model_<last>.pt \
+    --out runs/kick_benchmark/match_v1
+```
+
+Perception and a moving ball, for seen kicks:
+- `--ball-delay-ms` and `--ball-rate-hz`: the ball estimate arrives that late and updates at that rate.
+- `--ball-roll <m/s>`: the ball rolls in toward the kick spot from a random direction in front.
+
+A still ball looks the same when seen late, so delay only shows together with `--ball-roll`.
+
+It writes `trials.jsonl`, `summary.json` and `summary.md` (overall, then by ball size, start,
+aim and physics). The default grid is 400 trials for each policy, about 25 min on 8 workers;
+`--runs` sets the trials per cell.
+
+A training checkpoint (`model_*.pt`) doesn't name its clip. Set
+`K1_KICK_CLIP=kick_R_p000_t01_swing15` for one from `Booster-K1-Kick-Match`.
+
+## Rehearse a deployment in MuJoCo
+
+`deploy_sim.py` runs a `booster_deploy` task headless, through the same
+controller and policy code the robot runs, from a command schedule.
+`--handover` is the robot's start: Booster's `k1_walk` stands the robot with a
+zero command, then the task takes over (the A button). Run it on every task
+before it goes on the robot:
+
+```bash
+PYTHONPATH=booster mjlab/.venv/bin/python booster/deploy_sim.py --list
+PYTHONPATH=booster mjlab/.venv/bin/python booster/deploy_sim.py --task k1_bhuman_walk --handover \
+    --video runs/deploy/k1_bhuman_walk.mp4
+```
+
+`k1_bhuman_walk` is B-Human's walk ported to our fork
+(`booster_deploy/tasks/bhuman/`): their gains, stand pose and command limits
+(1.0 m/s forward, 0.5 back and sideways, 120 deg/s), arms held still. On the
+robot: `python scripts/deploy.py --task k1_bhuman_walk` from `booster_deploy`.
+
+`k1_bhuman_kick` is the same walk plus B-Human's kick (`K1_kick_inner.onnx`)
+at a ball placed by hand, with no perception. While the robot stands still,
+keyboard `k` in deploy.py's terminal (or Y on the remote) runs the kick network
+for 1 s. The network is told the ball lies still 0.25 m ahead and 0.05 m right
+(in front of the right foot) and is to go straight ahead. Then the robot steps
+in place for 1 s and stands again; place the ball again for the next kick. A
+request while walking is ignored. The ball position, direction and window
+are `BHumanKickPolicyCfg` fields (`ball_xy`, `kick_direction`, `kick_s`).
+
+```bash
+python scripts/deploy.py --task k1_bhuman_kick --exit-mode walking --max-speed 0.3 --max-yaw 0.5
+# X, then A, let it stand still, then k
+```
+
+`k1_sysid_chirp` (`booster_deploy/tasks/sysid/`) is for system identification
+and **only for a robot hanging on a gantry**, feet off the ground, someone at
+the emergency stop. No network: it holds `k1_bhuman_walk`'s stand pose and
+gains and moves one joint at a time (both sides of a pitch joint together),
+head, then arms, then legs: a chirp from 0.3 to 6 Hz and position steps,
+then holds the stand pose until Ctrl+C. It prints its schedule and length
+when it starts. `k1_sysid_chirp_legs_0p3x` is the same with the legs only at
+0.3x amplitude, for the first run on the robot. X moves the robot to the
+stand pose (`prepare_mode` "standing"), A starts the schedule, Ctrl+C drops
+it into damping mode. `--set` changes the policy's fields in the rehearsal
+(`amplitude_scale`, `joints`, `max_freq`, ...); on the robot, register a task
+with the fields changed.
+
+```bash
+PYTHONPATH=booster mjlab/.venv/bin/python booster/deploy_sim.py --task k1_sysid_chirp --handover --hang --track
+PYTHONPATH=booster mjlab/.venv/bin/python booster/deploy_sim.py --task k1_sysid_chirp --handover --hang --track \
+    --set amplitude_scale=0.3 --set joints=legs --set max_freq=4.0
+```
+
+### Ankle torque: the real two-motor linkage
+
+Each real ankle is two 38.3 N·m motors pushing the foot through rods, so pitch
+and roll share them; Booster's serial model (ours) lets each axis use 38.3 N·m
+on its own. `k1_ankle.py` keeps the serial joints and limits their torques as
+the linkage does: J = d(motor angles)/d(pitch, roll) from a table built from
+Booster's `assets/K1/K1_22dof_parallel.xml` (copied from the robot's firmware),
+the motor torques J^-T tau clipped at 80 % of 38.3 N·m, back to J^T tau_motor.
+Training (mjlab, `k1_mjlab/ankle_actuator.py`) always applies it after each
+joint's own cap; `bhuman_k1.pd_step(..., ankle_linkage=True)` and
+`kick_table.py --policy bhuman --ankle-linkage` apply it in plain MuJoCo.
+
+```bash
+PYTHONPATH=booster mjlab/.venv/bin/python booster/k1_ankle.py --report   # limits by pose
+PYTHONPATH=booster mjlab/.venv/bin/python booster/k1_ankle.py --build    # rebuild the table
+```
+
+### Fitting the simulation to our robot
+
+`sysid/record.py` runs on the robot beside any task and only subscribes: joint
+states (serial and the ankles' drive motors), IMU and motor temperatures from
+`/low_state` (~485 Hz), and every command on `/joint_ctrl`. It writes a part
+file every 30 s under `~/triton/logs/sysid/<time>/`. `sysid/fit.py` replays a
+recording's commands on a hanging copy of `assets/K1/K1_22dof.xml` with the
+motors' PD law and fits each excited joint's armature, damping, frictionloss
+and kp scale, and one latency (profiled: at a wrong latency the joint
+parameters compensate). `--selftest` recovers known parameters from a synthetic
+recording (within 3 %). The data to fit comes from `k1_sysid_chirp` on the
+gantry; walking logs are for checking the fitted model.
+
+```bash
+# on the robot, in a second shell, while the task runs
+source ~/triton/env.sh && taskset -c 3 python ~/triton/sysid/record.py --note "chirp legs 0.3x, hanging"
+# back here
+rsync -av booster@192.168.10.102:~/triton/logs/sysid/ logs/sysid/
+PYTHONPATH=booster mjlab/.venv/bin/python booster/sysid/fit.py logs/sysid/<time> --write-mjcf
+```
+
+The fit uses the serial ankle joints our training uses; on the robot the ankles
+are a parallel linkage, see `docs/k1-robot-reference.md`.
 
 ## Kick clips
 

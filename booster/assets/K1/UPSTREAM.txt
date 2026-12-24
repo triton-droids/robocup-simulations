@@ -2,3 +2,8 @@ Copied from https://github.com/BoosterRobotics/booster_assets
 commit 12a97516f57469078707afb587a5f84c1cb110d1 on 2026-12-12
 Files: robots/K1/K1_22dof.xml and the 24 meshes it references (other meshes omitted).
 License: BSD 3-Clause (LICENSE in this folder). Not modified.
+
+K1_22dof_parallel.xml: copied from our K1's firmware 1.9.0.6
+(/opt/booster/Gait/configs/booster_assets/robots/K1/K1_22dof_parallel.xml, 2026-12-22),
+the model Booster's firmware simulates: each ankle as two drive motors and rods. Same
+meshes. Used only to build ankle_linkage.npz (booster/k1_ankle.py). Not modified.

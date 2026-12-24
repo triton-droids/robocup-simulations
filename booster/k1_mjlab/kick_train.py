@@ -145,3 +145,18 @@ class KickAimPPO(KickPPO):
         start = aim_start_checkpoint()
         load_gated_actor(self.actor, start)
         load_critic(self.critic, start)
+
+
+MATCH_CHECKPOINT = Path(KICK_POLICY).parent / "k1_kick_aim.pt"
+
+
+def match_start_checkpoint() -> str:
+    """Where Booster-K1-Kick-Match starts: $K1_KICK_INIT, else k1_kick_aim.pt."""
+    return os.environ.get("K1_KICK_INIT", str(MATCH_CHECKPOINT))
+
+
+class KickMatchPPO(KickPPO):
+    def load_start(self) -> None:
+        start = match_start_checkpoint()
+        load_gated_actor(self.actor, start)
+        load_critic(self.critic, start)
