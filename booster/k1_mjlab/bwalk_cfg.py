@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import math
 
+import torch
 from bhuman_k1 import STAND_POSE
 from k1_contract import DECIMATION, JOINTS, POLICY_DT
 from mjlab.entity import EntityCfg
@@ -76,19 +77,28 @@ DELAY_STEPS = (4, 6)  # physics steps of 2 ms
 RESET_VELOCITY = {"x": (-0.52, 0.52), "y": (-0.52, 0.52), "z": (-0.17, 0.17),
                   "roll": (-1.73, 1.73), "pitch": (-1.73, 1.73), "yaw": (-1.73, 1.73)}
 RESET_JOINTS = (-0.17, 0.17)
+# The foot contacts' time constant on rough ground when the foot has contact
+# priority (dr): the mean of the foot's 0.001 and the ground's 0.02, which is
+# what a contact without priority gets. With the foot's own 0.001 a robot
+# standing on the height field is thrown up (trunk to 0.7-0.9 m within 0.1 s).
+ROUGH_FOOT_SOLREF = 0.0105
+FOOTPRINT = 0.2  # m around the trunk: the feet at any yaw
+FOOTPRINT_POINTS = [(FOOTPRINT * i / 2, FOOTPRINT * j / 2) for i in range(-2, 3) for j in range(-2, 3)]
 LEGS = r".*_(hip|knee|ankle)_.*"
 PITCH = r".*_(hip_pitch|knee_pitch|ankle_pitch)_joint"
 NOT_PITCH = r".*_(hip_roll|hip_yaw|ankle_roll)_joint"
 
 
-def bwalk_robot_cfg(dr: bool = False) -> EntityCfg:
+def bwalk_robot_cfg(dr: bool = False, rough: bool = False) -> EntityCfg:
+    """rough with dr: the foot contacts get ROUGH_FOOT_SOLREF."""
     init = EntityCfg.InitialStateCfg(
         pos=(0.0, 0.0, INIT_HEIGHT),
         joint_pos={name: float(q) for name, q in zip(JOINTS, STAND_POSE)},
         joint_vel={".*": 0.0},
     )
     return k1_robot_cfg(delay_steps=DELAY_STEPS if dr else (0, 0), foot_priority=dr,
-                        gains=bhuman_gains(), init_state=init)
+                        gains=bhuman_gains(), init_state=init,
+                        foot_solref=ROUGH_FOOT_SOLREF if dr and rough else None)
 
 
 def add_bwalk_dr(cfg: ManagerBasedRlEnvCfg, measured_friction: bool = False) -> None:
@@ -123,8 +133,10 @@ def add_bwalk_dr(cfg: ManagerBasedRlEnvCfg, measured_friction: bool = False) -> 
 
 
 def reset_base(env, env_ids, pose_range: dict, velocity_range: dict) -> None:
-    """mjlab's reset_root_state_uniform, then up or down by the ground height
-    under the trunk (rough ground; nothing on the plane)."""
+    """mjlab's reset_root_state_uniform, then up or down by the highest ground
+    within FOOTPRINT of the trunk (rough ground; nothing on the plane), so
+    that no foot starts inside a bump: the simulator throws such a robot up.
+    (Theirs uses the height under the trunk.)"""
     envs_mdp.reset_root_state_uniform(env, env_ids, pose_range=pose_range, velocity_range=velocity_range)
     term = env.command_manager.get_term("walk")
     if term.ground.flat:
@@ -132,7 +144,8 @@ def reset_base(env, env_ids, pose_range: dict, velocity_range: dict) -> None:
     robot = env.scene["robot"]
     adr = robot.data.indexing.free_joint_q_adr
     xy = robot.data.data.qpos[env_ids][:, adr[:2]]
-    robot.data.data.qpos[env_ids, adr[2]] += term.ground(xy) - env.scene.env_origins[env_ids, 2]
+    around = xy.unsqueeze(1) + torch.tensor(FOOTPRINT_POINTS, device=xy.device)
+    robot.data.data.qpos[env_ids, adr[2]] += term.ground(around).amax(dim=1) - env.scene.env_origins[env_ids, 2]
 
 
 def make_bwalk_env_cfg(play: bool = False, dr: bool = True, noise: bool = True, plus: bool = False,
@@ -146,7 +159,7 @@ def make_bwalk_env_cfg(play: bool = False, dr: bool = True, noise: bool = True, 
     cfg = make_velocity_env_cfg()
     cfg.scene.num_envs = 1 if play else 4096
     cfg.scene.env_spacing = 6.0
-    cfg.scene.entities = {"robot": bwalk_robot_cfg(dr)}
+    cfg.scene.entities = {"robot": bwalk_robot_cfg(dr, rough)}
     cfg.scene.terrain.terrain_type = "generator" if rough else "plane"
     cfg.scene.terrain.terrain_generator = rough_terrain_cfg() if rough else None
     cfg.scene.terrain.max_init_terrain_level = None

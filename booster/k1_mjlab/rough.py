@@ -8,6 +8,10 @@ into it is moved to the opposite border, as theirs is (wrap).
 HeightMap gives the ground height under any point, which the environment needs
 for the trunk height, the foot contacts and the start pose.
 
+Contacts: with randomized foot friction the feet have contact priority, and
+their stiff contact (time constant 1 ms) on a height field throws the robot
+up; bwalk_cfg.ROUGH_FOOT_SOLREF softens it on this ground.
+
 Differences from theirs: the patches are 10 m x 20 m in a 4 x 4 grid (theirs:
 8 patches in a row); every patch has the same friction (theirs: a friction per
 5 m square; here the friction is randomized per robot, bwalk_cfg.py).

@@ -51,7 +51,10 @@ STANDING_HEIGHT = 0.547
 INIT_HEIGHT = STANDING_HEIGHT + 0.01
 
 
-def get_spec(foot_priority: bool = False) -> mujoco.MjSpec:
+def get_spec(foot_priority: bool = False, foot_solref: float | None = None) -> mujoco.MjSpec:
+    """foot_solref: the time constant (s) of the foot boxes' contacts instead of
+    the XML's 0.001. With foot_priority the foot's value is the contact's, and
+    on a height field that stiff contact throws the robot up (rough.py)."""
     spec = mujoco.MjSpec.from_file(str(MJCF))
     for geom in list(spec.geoms):
         if geom.name == "ground":
@@ -72,6 +75,8 @@ def get_spec(foot_priority: bool = False) -> mujoco.MjSpec:
         boxes[0].name = geom_name
         if foot_priority:
             boxes[0].priority = 1
+        if foot_solref is not None:
+            boxes[0].solref[0] = foot_solref
     return spec
 
 
@@ -128,13 +133,15 @@ INIT_STATE = EntityCfg.InitialStateCfg(
 
 def k1_robot_cfg(ankle_linkage: bool = True, delay_steps: tuple[int, int] = (0, 0),
                  foot_priority: bool = False, gains: tuple | None = None,
-                 init_state: EntityCfg.InitialStateCfg | None = None) -> EntityCfg:
-    """delay_steps, gains: _actuator_groups'. foot_priority: get_spec's.
+                 init_state: EntityCfg.InitialStateCfg | None = None,
+                 foot_solref: float | None = None) -> EntityCfg:
+    """delay_steps, gains: _actuator_groups'. foot_priority, foot_solref: get_spec's.
     init_state: default Booster's walk pose (INIT_STATE)."""
     actuators = (ACTUATORS if ankle_linkage and delay_steps == (0, 0) and gains is None
                  else _actuator_groups(ankle_linkage, delay_steps, gains))
     return EntityCfg(
-        spec_fn=functools.partial(get_spec, foot_priority) if foot_priority else get_spec,
+        spec_fn=(functools.partial(get_spec, foot_priority, foot_solref)
+                 if foot_priority or foot_solref is not None else get_spec),
         init_state=init_state or INIT_STATE,
         articulation=EntityArticulationInfoCfg(actuators=actuators),
     )
