@@ -12,8 +12,10 @@ one ends:
                    arXiv 2611.06564 and the forward initialization of Sequential
                    Dexterity (arXiv 2309.00987). skill_chain_train.py
                    --handovers records them.
-  dribble -> kick  a dribble ends once the ball was touched and has rolled
-                   DRIBBLE_DISTANCE toward its target, moving or not. The next
+  dribble -> kick  a dribble ends once the ball has rolled DRIBBLE_DISTANCE,
+                   was touched DRIBBLE_TOUCHES times and is within DRIBBLE_CLOSE
+                   of the feet. (Without the last two, run chain_v1 learned
+                   one hard push: the shortest way to the kick's reward.) The next
                    request is a kick of the same ball at the same target. The
                    return runs through the switch, so the dribble is also paid
                    for leaving a ball that can be kicked (what Sequential
@@ -51,6 +53,8 @@ HANDOVERS = Path(__file__).resolve().parent.parent / "policies" / "k1_skill_chai
 HANDOVER_SHARE = 0.7
 RANDOM_SHARE = 0.2
 DRIBBLE_DISTANCE = (1.5, 4.0)  # m
+DRIBBLE_TOUCHES = 3
+DRIBBLE_CLOSE = 0.7  # m
 BALL_AHEAD = (0.5, 1.3)  # m: a new ball that is not from a recorded handover
 BALL_BEARING = math.radians(50.0)
 GOAL_ANGLE = math.radians(50.0)  # of the goal direction from the line robot to ball
@@ -79,6 +83,7 @@ class ChainCommand(BKickCommand):
         self.switching = False  # in _reset_ball: a new request, not a change of the current one
         self.dribble_start = torch.zeros(n, 2, device=dev)
         self.dribble_distance = torch.zeros(n, device=dev)
+        self.touches = torch.zeros(n, dtype=torch.long, device=dev)  # of the dribbled ball
 
     # --- the order of the requests ------------------------------------------------
 
@@ -104,6 +109,7 @@ class ChainCommand(BKickCommand):
             return
         n, dev = len(env_ids), self.device
         self.new_ball[env_ids] = True
+        self.touches[env_ids] = 0
         self.free[env_ids] = torch.rand(n, device=dev) < RANDOM_SHARE
         self.free[env_ids] &= self.handover[env_ids] < 0
         ids = env_ids[~self.free[env_ids]]
@@ -156,9 +162,12 @@ class ChainCommand(BKickCommand):
         self.new_ball[env_ids] = False
 
     def _terminations(self, k, min_dis, kicked) -> None:
-        """A dribble also ends when the ball has come far enough."""
+        """A dribble also ends when it has arrived (module docstring)."""
         rolled = torch.linalg.norm(k["ball_pos"][:, :2] - self.dribble_start, dim=1)
-        arrived = self.dribble & self.touched & (rolled >= self.dribble_distance)
+        self.touches += (self.dribble & (self.kicked_counter == 1)).long()
+        close = torch.linalg.norm(k["ball_pos"][:, :2] - k["origin"][:, :2], dim=1) < DRIBBLE_CLOSE
+        arrived = (self.dribble & (self.touches >= DRIBBLE_TOUCHES) & close
+                   & (rolled >= self.dribble_distance))
         self.dribble_end = torch.where(arrived, torch.zeros_like(self.dribble_end), self.dribble_end)
         super()._terminations(k, min_dis, kicked)
 
