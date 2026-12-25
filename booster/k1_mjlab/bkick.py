@@ -523,7 +523,7 @@ class BKickCommand(CommandTerm):
         self.changed_ball_vel[env_ids] = False
         keep = torch.where(self.dribble[env_ids], cfg.dribble_keep_ball, cfg.keep_old_ball)
         new = torch.rand(n, device=dev) > keep if keep_old else torch.ones(n, dtype=torch.bool, device=dev)
-        dribble = torch.rand(n, device=dev) < cfg.dribble_probability
+        dribble = self._draw_dribble(env_ids)
         self.dribble[env_ids] = dribble
         self.strong[env_ids] &= ~dribble
         self.allow_deviation[env_ids] &= ~dribble
@@ -545,6 +545,10 @@ class BKickCommand(CommandTerm):
             self.perception[env_ids, 0] = torch.empty(n, device=dev).uniform_(lo, hi) / 1000.0
             self.perception[env_ids, 1] = 1.0 / rate
             self.perception[env_ids, 2] = torch.rand(n, device=dev) / rate
+
+    def _draw_dribble(self, env_ids: torch.Tensor) -> torch.Tensor:
+        """Which of the new requests are a dribble."""
+        return torch.rand(len(env_ids), device=self.device) < self.cfg.dribble_probability
 
     def _spawn_ball(self, env_ids: torch.Tensor) -> None:
         if len(env_ids) == 0:

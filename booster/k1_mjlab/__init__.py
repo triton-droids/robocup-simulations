@@ -22,6 +22,8 @@
                                the robot (kicks of a moving ball)
   Booster-K1-BKick-Receive     Rolling, and a moving ball may be stopped with a
                                first touch before it is kicked
+  Booster-K1-BKick-Chain       Dribble, then a kick of the same ball at the same
+                               target, from where the walk hands over (chain.py)
   Booster-K1-BKick-Dribble     Receive, and most requests are a dribble: keep
                                the ball rolling in a direction at a speed;
                                start it from a run of ours (K1_BKICK_INIT)
@@ -73,6 +75,7 @@ from mjlab.tasks.registry import register_mjlab_task
 
 from k1_mjlab.bkick_cfg import make_bkick_env_cfg, make_bkick_rl_cfg
 from k1_mjlab.bwalk_cfg import make_bwalk_env_cfg, make_bwalk_rl_cfg
+from k1_mjlab.chain import make_chain_env_cfg
 from k1_mjlab.env_cfg import make_k1_kick_env_cfg, make_k1_walk_env_cfg
 from k1_mjlab.kick import policy_clip
 from k1_mjlab.kick_curriculum import SPEED_LEVELS
@@ -246,6 +249,15 @@ register_mjlab_task(
     env_cfg=make_bkick_env_cfg(dribble=True),
     play_env_cfg=make_bkick_env_cfg(play=True, dribble=True),
     rl_cfg=make_bkick_rl_cfg("kick", experiment="k1_bkick_dribble"),
+)
+
+# Dribble, then kick the same ball at the same target, from states where
+# Booster's walk hands over (chain.py, skill_chain.py).
+register_mjlab_task(
+    task_id="Booster-K1-BKick-Chain",
+    env_cfg=make_chain_env_cfg(),
+    play_env_cfg=make_chain_env_cfg(play=True),
+    rl_cfg=make_bkick_rl_cfg("kick", experiment="k1_bkick_chain"),
 )
 
 

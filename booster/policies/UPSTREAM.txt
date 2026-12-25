@@ -34,3 +34,20 @@ falls more often after a walk stop than k1_kick.pt.
 
 The kick policies name their clip under the key "clip" (k1_kick.pt and
 k1_kick_aim.pt: kick_R_p000_t01_swing15; k1_kick_v1.pt: kick_R_p000_t01).
+
+The skill chain (booster/skill_chain.py: walk, dribble, kick) uses k1_walk.pt and:
+
+k1_bkick_dribble_v0.pt is ours, from B-Human's kick: Booster-K1-BKick-Dribble run
+dribble_v0, model_2999 (branch results/bkick-dribble-v0, 5340dea), trained on from
+rolling_v1, that from plus_v1. Size 4 ball. Dribbles and kicks.
+
+k1_bkick_plus_v1.pt is ours, from B-Human's K1_kick_inner.pth: Booster-K1-BKick-Plus
+run plus_v1, model_2999 (branch codex/bkick-plus-v1-results, b189024). Size 4 ball.
+
+Both are B-Human's work continued (policies/bhuman/UPSTREAM.txt): declare it in the TDP.
+
+k1_skill_chain_feasibility.npz is ours: when to switch skills, fitted by
+skill_chain_train.py on 3000 simulated episodes of the chain with the policies above.
+
+k1_skill_chain_handovers.npz is ours: 1500 simulated states where k1_walk.pt hands over
+to the dribble (skill_chain_train.py --handovers); Booster-K1-BKick-Chain starts from them.

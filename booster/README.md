@@ -496,6 +496,25 @@ K1_BALL_SIZE=4 PYTHONPATH=booster mjlab/.venv/bin/python -m k1_mjlab.scripts.che
 
 Everything trained from B-Human's checkpoints or with this environment is declared in the TDP.
 
+### Walk, dribble, kick: the skill chain (`skill_chain.py`)
+
+`skill_chain.py` runs three trained policies as one controller in plain MuJoCo: Booster's walk
+(`k1_walk.pt`) to the ball, our dribble (`k1_bkick_dribble_v0.pt`) toward the goal, our kick
+(`k1_bkick_plus_v1.pt`), then Booster's walk again to stand. The switches between Booster's walk and
+the ball skills blend both controllers' targets and gains. Learned feasibility functions decide when to
+switch; `--naive` switches as soon as allowed. The file's header names the papers it follows.
+
+```bash
+PYTHONPATH=booster mjlab/.venv/bin/python booster/skill_chain.py --video runs/skill_chain/chain.mp4
+PYTHONPATH=booster mjlab/.venv/bin/python booster/skill_chain.py --match --episodes 200 --seed 500000
+PYTHONPATH=booster mjlab/.venv/bin/python booster/skill_chain_train.py --episodes 3000   # refit the switching
+```
+
+`--match` adds a late, noisy ball, randomized physics and pushes. `--dribble` and `--kick` take other
+checkpoints. The task `Booster-K1-BKick-Chain` (`k1_mjlab/chain.py`) trains the dribble and the kick
+through the switches; train it as the dribble above, with `K1_BKICK_INIT` set to
+`k1_bkick_dribble_v0.pt`. Simulation only: nothing of the chain is in `booster_deploy` yet.
+
 ### B-Human's walk training, ported (`Booster-K1-BWalk`)
 
 `k1_mjlab/bwalk.py` is their walk training environment (IsaacGymRL task `K1`: `envs/t1.py`,

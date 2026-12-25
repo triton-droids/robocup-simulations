@@ -4,3 +4,6 @@ runs/
 mjlab/
 .venv*/
 venv/
+# Not used by the Antioch image or sessions; its .bat files also stop the CLI on Windows
+# ("changed while it was read": it compares file modes, which differ for them).
+third-party/
