@@ -18,10 +18,12 @@ was trained with a size 1 ball on a flat floor.
 | `policies/k1_kick_v1.pt`, `*_critic*.pt` | The first kick (clip `kick_R_p000_t01`) and the critics training starts from | ours |
 | `k1_contract.py` | The policy contract: joint order, default pose, gains, scales | ours, from `booster_deploy` |
 | `k1_walk.py` | Runs `k1_walk.pt` in MuJoCo with no dependency on `booster_deploy` | ours |
+| `k1_export.py` | Exports a kick policy and its clip for the robot (TorchScript + npz, no mjlab needed) | ours |
 | `k1_mjlab/` | The K1 as an mjlab training environment, and critic training for `k1_walk.pt` | ours |
 | `motions/*.pt` | Retargeted K1 kick clips (50 Hz), made from our own videos | ours, `~/UCSD/droid/models` (`kick.sh`) |
 | `tests/` | Checks that `k1_mjlab` matches the contract and `k1_walk.py` | ours |
 | `booster_deploy/` | Submodule: our fork of Booster's deployment code, runs policies on the robot | `triton-droids/booster_deploy` (Apache-2.0), forked at `7bb1462`, our work on branch `k1-kick` |
+| `ros/` | ROS 2 platform packages (`booster_sdk_client`, `booster_platform_adapter`) bridging `triton-droids/embedded` to Booster's high-level API, plus `sdk_backend:=mujoco` simulated K1 — see [ros/booster_platform_adapter/README.md](ros/booster_platform_adapter/README.md) | ours (moved from `triton-droids/embedded`) |
 
 After cloning, fetch the submodule with `git submodule update --init booster/booster_deploy`.
 `git submodule update --remote booster/booster_deploy` moves it to the latest `k1-kick`.
@@ -70,6 +72,37 @@ PYTHONPATH=booster mjlab/.venv/bin/python booster/k1_walk.py --kick --walk-vx 1.
 The headless run walks through standing, 0.5 and 1.0 m/s forward, 0.3 m/s
 sideways and a 1.0 rad/s turn. On 2026-12-12 it measured 0.40, 0.93 and 0.27 m/s
 and 1.07 rad/s, with no falls.
+
+## Export a kick for the robot
+
+`booster_deploy` runs a TorchScript or ONNX model with one input and one output,
+and has no mjlab. `k1_export.py` turns a kick policy and its clip into files
+that need only torch and numpy:
+
+```bash
+PYTHONPATH=booster mjlab/.venv/bin/python booster/k1_export.py      # policies/k1_kick.pt -> runs/export/
+```
+
+- `<policy>_actor.pt`, TorchScript: input 821 values = walk history (690, as
+  below) + the kick inputs (129, `k1_mjlab/kick.py`) + the mode one-hot
+  (`[1, 0]` walk, `[0, 1]` kick); output 20 actions. In walk mode it is
+  `k1_walk.pt` exactly, whatever the kick inputs hold. Its extra file
+  `meta.json` names the clip, the layout and the source's sha256.
+- `<clip>.npz`: the clip in `booster_deploy`'s `MotionLoader` format, plus
+  the ball where the striking foot meets it, the strike frame, the clip's
+  starting stance (for the stance gate) and the future frames.
+
+`KickReference` in `k1_export.py` computes the 129 kick inputs from the npz
+with torch alone: the reference for the robot-side policy. The tests
+(`tests/test_k1_export.py`) check the exported actor against `k1_walk.pt` and
+against `k1_walk.py`'s kick network, the npz against `KickClip`, the inputs
+against `K1KickPolicy`, and a whole kick run in MuJoCo from the exported files
+alone against `K1KickPolicy`.
+
+Open for the robot: the kick reads the ball in the robot's root frame
+(`ball_pos_b`). In simulation that comes from the true robot and ball
+positions; the robot has neither. It needs a ball position from the camera,
+or an estimate from the clip's reference root while the kick plays.
 
 ## Policy contract
 

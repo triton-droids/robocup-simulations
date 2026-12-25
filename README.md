@@ -5,7 +5,7 @@ team's own robot and the Booster K1). The goal is to qualify for the RoboCup 202
 Soccer League with the K1: see [docs/robocup-2027-qualification.md](docs/robocup-2027-qualification.md)
 for the deadlines, the application and where the K1 stands.
 
-Two training stacks live here side by side:
+Two training stacks and the Booster ROS 2 platform adapter live here side by side:
 
 - [NVIDIA ProtoMotions](https://github.com/NVlabs/ProtoMotions) (`robocup_rl/`, Newton and
   IsaacLab on the GPU). ProtoMotions and the IsaacLab revision it is tested against are
@@ -13,6 +13,11 @@ Two training stacks live here side by side:
 - mjlab (`booster/`): the K1 kick, trained on top of Booster's own walking policy, and the
   code that runs it on the robot. Its setup and commands are in
   [booster/README.md](booster/README.md).
+- Booster ROS 2 platform adapter (`booster/ros/`): bridges
+  [triton-droids/embedded](https://github.com/triton-droids/embedded)'s generic
+  `platform_interfaces` to Booster's high-level locomotion API (`python_sdk`, `ros2_rpc`,
+  `stub`, and a MuJoCo simulated K1 backend `sdk_backend:=mujoco`). See
+  [booster/ros/booster_platform_adapter/README.md](booster/ros/booster_platform_adapter/README.md).
 
 Clone with the submodule: `git clone --recurse-submodules`, or in an existing clone
 `git submodule update --init`.
@@ -29,6 +34,7 @@ Before touching anything under `third-party/`, read [docs/protomotions.md](docs/
 | `third-party/`            | Vendored ProtoMotions and IsaacLab subtrees. Owner approval needed for edits.                      |
 | `booster/`                | Booster K1 with mjlab: Booster's walk policy, our kick (training, policies, clips) and the policy contract for the robot. See `booster/README.md`. |
 | `booster/booster_deploy/` | Submodule: our fork of Booster's deployment code (`triton-droids/booster_deploy`, branch `k1-kick`). Runs policies on the robot and in MuJoCo. |
+| `booster/ros/`            | ROS 2 platform packages (`booster_sdk_client`, `booster_platform_adapter`) bridging `triton-droids/embedded` to Booster K1/T1 (real SDK, ROS 2 RPC, dry-run stub, and MuJoCo K1 sim). See [booster/ros/booster_platform_adapter/README.md](booster/ros/booster_platform_adapter/README.md). |
 | `antioch.yaml`, `antioch/` | Antioch cloud GPU project for `booster/` (mjlab image). |
 | `docs/`                   | ProtoMotions notes, tutorials, and the RoboCup 2027 qualification checklist.                       |
 

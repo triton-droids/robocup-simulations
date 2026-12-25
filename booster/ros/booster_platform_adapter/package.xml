@@ -1,0 +1,32 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>booster_platform_adapter</name>
+  <version>0.1.0</version>
+  <description>SDK-free skeleton platform adapter for Booster K1/T1 translating unified platform_interfaces to B1LocoClient calls and forwarding rt/* topics.</description>
+  <maintainer email="rul039@ucsd.edu">rcli</maintainer>
+  <license>MIT</license>
+
+  <buildtool_depend>ament_python</buildtool_depend>
+
+  <exec_depend>rclpy</exec_depend>
+  <exec_depend>booster_sdk_client</exec_depend>
+  <!-- From triton-droids/embedded (control/platform_interfaces), pinned in this package's README. -->
+  <exec_depend>platform_interfaces</exec_depend>
+  <exec_depend>sensor_msgs</exec_depend>
+  <exec_depend>nav_msgs</exec_depend>
+  <exec_depend>tf2_msgs</exec_depend>
+  <exec_depend>tf2_ros</exec_depend>
+  <exec_depend>geometry_msgs</exec_depend>
+  <exec_depend>std_msgs</exec_depend>
+  <exec_depend>launch</exec_depend>
+  <exec_depend>launch_ros</exec_depend>
+  <!-- booster_robot.launch.py also starts embedded's humanoid_safety, humanoid_vision and
+       humanoid_bringup when its enable_* flags are on; they are not dependencies of the adapter. -->
+
+  <test_depend>python3-pytest</test_depend>
+
+  <export>
+    <build_type>ament_python</build_type>
+  </export>
+</package>
