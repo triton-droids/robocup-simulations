@@ -189,13 +189,14 @@ class BHumanK1:
     20 ms call: it returns the 22 joint targets and the PD gains."""
 
     def __init__(self, kick: str = "inner", strong: bool = True, target_speed: float | None = None,
-                 precise: bool = True, arm_swing: bool = True) -> None:
+                 precise: bool = True, arm_swing: bool = True, walk_model=None) -> None:
         """kick: "inner" (their current kick) or "soft" (the old one).
         strong: rlKickStrong (target speed = the top of the range); else
         target_speed (m/s, default the top) is clipped to the kick's range.
         precise: False sets the "just hit the ball" flag.
         arm_swing: False holds the arms at their stand pose (booster_deploy's
-        port has no forward kinematics for the feet)."""
+        port has no forward kinematics for the feet).
+        walk_model: another walk network with their inputs and outputs (bwalk_export.py)."""
         import onnxruntime as ort
 
         opts = ort.SessionOptions()
@@ -203,7 +204,7 @@ class BHumanK1:
         opts.inter_op_num_threads = 1
         session = lambda f: ort.InferenceSession(str(f), opts, providers=["CPUExecutionProvider"])  # noqa: E731
         file, speeds, old = KICK_MODELS[kick]
-        self.walk_net, self.kick_net = session(WALK_MODEL), session(MODELS / file)
+        self.walk_net, self.kick_net = session(walk_model or WALK_MODEL), session(MODELS / file)
         self.arm_swing = arm_swing
         self.strong = strong and not old
         self.imprecise = not old and not precise

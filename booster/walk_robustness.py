@@ -32,6 +32,9 @@ for both policies):
 
     PYTHONPATH=booster MUJOCO_GL=disable mjlab/.venv/bin/python booster/walk_robustness.py \\
         --runs 50 --workers 4 --out runs/walk_robustness
+
+A walk of ours (bwalk_export.py's .onnx) joins as the policy "ours", run by the same
+B-Human engine: set K1_WALK_ONNX to its path and add --policies bhuman ours.
 """
 
 from __future__ import annotations
@@ -40,12 +43,14 @@ import argparse
 import json
 import math
 import multiprocessing as mp
+import os
 import time
 from pathlib import Path
 
 import numpy as np
 
-POLICIES = ("booster", "bhuman")
+POLICIES = ("booster", "bhuman", "ours")
+LABELS = {"booster": "Booster", "bhuman": "B-Human", "ours": "Ours"}
 CONDITIONS = ("nominal", "latency_10ms", "latency_20ms", "friction", "trunk_mass", "gains", "pushes",
               "encoder_bias", "imu_noise", "combined", "pushes_hard", "friction_low")
 COMBINED = ("latency_20ms", "friction", "trunk_mass", "gains", "pushes")
@@ -76,7 +81,7 @@ def _setup(name: str):
     else:
         import bhuman_k1 as B
 
-        policy = B.BHumanK1()
+        policy = B.BHumanK1(walk_model=os.environ["K1_WALK_ONNX"] if name == "ours" else None)
     orig = {"friction": model.geom_friction.copy(), "mass": model.body_mass.copy()}
     _W[name] = (model, data, policy, orig)
     return _W[name]
@@ -228,12 +233,13 @@ def summarize(results: list[dict], conditions) -> dict:
 
 
 def render(table: dict, runs: int) -> str:
-    lines = [f"Walk robustness, plain MuJoCo, {runs} runs per cell (same perturbation draws for both)", "",
-             "| Condition | Booster survived | Booster vx err (m/s) | B-Human survived | B-Human vx err (m/s) |",
-             "|---|---|---|---|---|"]
+    names = [n for n in POLICIES if any(n in row for row in table.values())]
+    lines = [f"Walk robustness, plain MuJoCo, {runs} runs per cell (same perturbation draws for all)", "",
+             "| Condition | " + " | ".join(f"{LABELS[n]} survived | {LABELS[n]} vx err (m/s)" for n in names) + " |",
+             "|---" * (1 + 2 * len(names)) + "|"]
     for c, row in table.items():
         cells = []
-        for name in POLICIES:
+        for name in names:
             r = row.get(name)
             cells += ["-", "-"] if r is None else [f"{100 * r['survived']:.0f}%", f"{r['vx_error']:.3f}"]
         lines.append(f"| {c} | " + " | ".join(cells) + " |")
@@ -249,7 +255,7 @@ def main() -> None:
     ap.add_argument("--runs", type=int, default=50, help="runs per condition and policy")
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--conditions", nargs="+", default=list(CONDITIONS), choices=CONDITIONS)
-    ap.add_argument("--policies", nargs="+", default=list(POLICIES), choices=POLICIES)
+    ap.add_argument("--policies", nargs="+", default=list(POLICIES[:2]), choices=POLICIES)
     ap.add_argument("--out", default="runs/walk_robustness")
     args = ap.parse_args()
 

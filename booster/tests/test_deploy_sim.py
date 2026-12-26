@@ -159,6 +159,37 @@ class DeploySimTest(unittest.TestCase):
         self.assertIsNone(r["fell"])
         self.assertGreater(r["speeds"]["vx 0.6"], 0.45)
 
+    def test_walk_export_reproduces_their_file(self):
+        """bwalk_export.py on B-Human's checkpoint gives their K1_walk.onnx: same
+        input and output names and sizes, same numbers."""
+        import tempfile
+
+        import bwalk_export
+        import onnxruntime as ort
+
+        theirs = Path(__file__).resolve().parents[1] / "policies/bhuman"
+        with tempfile.TemporaryDirectory() as tmp:
+            made = bwalk_export.export(theirs / "K1_walk.pth", Path(tmp) / "walk")
+            self.assertTrue(made.with_suffix(".txt").is_file())
+            a, b = (ort.InferenceSession(str(f), providers=["CPUExecutionProvider"])
+                    for f in (made, theirs / "K1_walk.onnx"))
+        for x, y in zip(a.get_inputs() + a.get_outputs(), b.get_inputs() + b.get_outputs()):
+            self.assertEqual((x.name, x.shape), (y.name, y.shape))
+        x = (0.5 * np.random.default_rng(1).standard_normal((8, 344))).astype(np.float32)
+        np.testing.assert_allclose(a.run(None, {"input": x})[0], b.run(None, {"input": x})[0], rtol=1e-5, atol=1e-5)
+
+    @unittest.skipUnless((DEPLOY / "tasks/bhuman/robots/k1/models/K1_walk_rough_v1.onnx").is_file(),
+                         "needs the exported walk in the booster_deploy checkout")
+    def test_walk_rough_v1_task(self):
+        """Our walk under B-Human's engine, after Booster's handover: stands, walks, turns, stops."""
+        import deploy_sim
+
+        r = deploy_sim.run("k1_walk_rough_v1", SHORT, handover=True, quiet=True)
+        self.assertIsNone(r["fell"])
+        self.assertFalse(r["stopped"])
+        self.assertGreater(r["speeds"]["vx 0.6"], 0.45)
+        self.assertLess(r["speeds"]["stop"], 0.25)
+
     def test_booster_walk_task(self):
         import deploy_sim
 
