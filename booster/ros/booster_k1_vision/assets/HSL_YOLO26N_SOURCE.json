@@ -1,0 +1,8 @@
+{
+  "source": "td_perception/humanoid_vision/models/hsl-yolo26n.onnx",
+  "sha256": "ee987e48d90d589d9fb5838ea6140fd44d0c46e7b56c515c254aaf48d0940b45",
+  "model": "Base YOLO26n, HSLVision, Ultralytics 8.4.254",
+  "input": "RGB 640x640, NCHW float32 in [0, 1]",
+  "class_0": "ball",
+  "license_from_model_metadata": "AGPL-3.0 License (https://ultralytics.com/license)"
+}
