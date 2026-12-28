@@ -17,6 +17,7 @@ from pathlib import Path
 from types import SimpleNamespace as NS
 from unittest import mock
 
+import numpy as np
 import torch  # noqa: F401  before the stubs: torch cannot be imported twice
 
 DEPLOY = Path(__file__).resolve().parents[1] / "booster_deploy"
@@ -35,7 +36,7 @@ def _stubs() -> dict:
         mod("rclpy", ok=lambda: True, init=lambda: None, spin_until_future_complete=mock.Mock()),
         mod("rclpy.executors", SingleThreadedExecutor=mock.Mock, ExternalShutdownException=Exception),
         mod("rclpy.qos", QoSProfile=mock.Mock, ReliabilityPolicy=NS(BEST_EFFORT=0, RELIABLE=1),
-            HistoryPolicy=NS(KEEP_LAST=0)),
+            HistoryPolicy=NS(KEEP_LAST=0), DurabilityPolicy=NS(TRANSIENT_LOCAL=1)),
         mod("booster_interface"),
         mod("booster_interface.msg", BoosterApiReqMsg=mock.Mock, LowState=object, LowCmd=object,
             MotorCmd=object, RemoteControllerState=object),
@@ -165,6 +166,35 @@ class DeploySafetyTest(unittest.TestCase):
                 c = self.controller(portal)
                 self.assertEqual(c.kick_requested(), started)
                 self.assertFalse(c.kick_requested())  # consumed
+
+    def test_x_on_a_robot_lying_down(self):
+        """The get-up task's X moves the lying robot to its start pose, from the measured
+        angles at the walk's gains. A walk task's X refuses and goes to damping."""
+        k1 = importlib.import_module("tasks.bhuman.robots.k1")
+        for cfg, accepted in ((k1.K1BHumanGetUpTaskCfg(), True), (k1.K1BHumanWalkTaskCfg(), False)):
+            with self.subTest(task=type(cfg).__name__):
+                p = self.portal()
+                del p.start_custom_mode_conditionally
+                n = len(cfg.robot.joint_names)
+                p.cfg, p.robot = cfg, NS(num_joints=n, cfg=cfg.robot)
+                p.low_state_received_event = threading.Event()
+                p.low_state_received_event.set()
+                p.synced_state = NS(read=lambda: [{
+                    "joint_pos": np.full(n, 0.1), "root_rpy_w": np.array([0.0, -np.pi / 2, 0.0])}])  # face up
+                p.motor_cmd = [NS(q=0.0, kp=0.0, kd=0.0, tau=0.0) for _ in range(n)]
+                p.low_cmd, sent = None, []
+                p.low_cmd_publisher = NS(get_subscription_count=lambda: 1, publish=lambda _: sent.append(
+                    ([m.q for m in p.motor_cmd], [m.kp for m in p.motor_cmd])))
+                self.assertEqual(p.start_custom_mode_conditionally(), accepted)
+                self.assertEqual(p.safety_abort_event.is_set(), not accepted)
+                p._change_robot_mode.assert_called_once_with("custom" if accepted else "damping")
+                if accepted:
+                    np.testing.assert_allclose(sent[0][0], 0.1)
+                    np.testing.assert_allclose(sent[-1][0], cfg.robot.prepare_state.joint_pos)
+                    self.assertTrue(all(kp == list(cfg.robot.joint_stiffness) for _, kp in sent))
+                    self.assertEqual(cfg.booster.exit_mode, "damping")
+                else:
+                    self.assertFalse(sent)
 
     def test_rpc_without_an_answer_returns(self):
         portal = self.portal()

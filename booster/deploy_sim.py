@@ -21,6 +21,11 @@ the run), the closest approach to the joint range and the peak |torque|
 against the effort limit, at every physics step. --set key=value changes a
 field of the task's policy cfg before it is built.
 
+--lying front|back|left|right starts with the robot limp on the floor on that
+side, for a get-up task; use it with --handover. Falls count from the moment
+the policy says the robot is up (its state "up").
+
+    PYTHONPATH=booster mjlab/.venv/bin/python booster/deploy_sim.py --task k1_bhuman_getup --handover --lying back
     PYTHONPATH=booster mjlab/.venv/bin/python booster/deploy_sim.py --task k1_bhuman_walk --handover
     PYTHONPATH=booster mjlab/.venv/bin/python booster/deploy_sim.py --task k1_walk --video runs/deploy/k1_walk.mp4
     PYTHONPATH=booster mjlab/.venv/bin/python booster/deploy_sim.py --task k1_sysid_chirp \
@@ -135,6 +140,24 @@ def _prepare_standing(ctrl, hold_s: float, on_step=None, limp: bool = False) -> 
             on_step(model, data)
 
 
+def _lie_down(ctrl, side: str, seed: int, on_step=None) -> None:
+    """Drop the robot limp onto its side, random joint angles (bhuman_getup.lie_down)."""
+    import mujoco
+    from bhuman_getup import lie_down
+
+    model, data = ctrl.mj_model, ctrl.mj_data
+    limit = ctrl.robot.effort_limit.numpy().astype(np.float64)
+
+    def step(request) -> None:
+        for _ in range(ctrl.decimation):
+            torque = request.kp * (request.target - data.qpos[7:]) - request.kd * data.qvel[6:]
+            data.ctrl[:] = np.clip(torque, -limit, limit)
+            mujoco.mj_step(model, data)
+
+    lie_down(types.SimpleNamespace(model=model, data=data, step=step), side, np.random.default_rng(seed), None,
+             (lambda: on_step(model, data)) if on_step is not None else None)
+
+
 def fell(data) -> bool:
     """kick_table's fall: trunk tilted over 70 deg, or trunk below 0.30 m."""
     return projected_gravity(data.qpos[3:7].astype(np.float32))[2] > -math.cos(math.radians(70)) \
@@ -143,15 +166,20 @@ def fell(data) -> bool:
 
 def run(task: str, schedule=SCHEDULE, handover: bool = False, prepare_s: float = 2.0, on_step=None,
         quiet: bool = False, hang: bool = False, policy_overrides: dict | None = None,
-        track: bool = False) -> dict:
+        track: bool = False, lying: str | None = None, seed: int = 0) -> dict:
     """Run task through schedule [(seconds, (vx, vy, wz), label)]. Returns
     {"fell": label or None, "speeds": {label: planar speed m/s}, "stopped": the
-    policy's safety stop fired}; with track also "tracker" (a Tracker, see
+    policy's safety stop fired}; with lying also "up_s", when the robot was up (s
+    after the policy started, None: never); with track also "tracker" (a Tracker, see
     Tracker.summary) and "policy", the task's policy object."""
     ctrl = make_controller(task, hang=hang, policy_overrides=policy_overrides)
+    if lying:
+        _lie_down(ctrl, lying, seed, on_step)
+        if handover and ctrl.cfg.robot.prepare_mode.strip().lower() != "standing":
+            raise ValueError(f"{task} is prepared by a walk: the robot refuses that unless it is upright")
     if handover and ctrl.cfg.robot.prepare_mode.strip().lower() == "standing":
         _prepare_standing(ctrl, prepare_s, on_step, limp=hang)
-        if fell(ctrl.mj_data):
+        if not lying and fell(ctrl.mj_data):
             return {"fell": "prepare", "speeds": {}, "stopped": False}
     elif handover:  # Booster's walk stands the robot first, zero command
         prep = make_controller("k1_walk")
@@ -172,6 +200,9 @@ def run(task: str, schedule=SCHEDULE, handover: bool = False, prepare_s: float =
     ctrl.update_state()
     ctrl.start()
     result = {"fell": None, "speeds": {}, "stopped": False}
+    if lying:
+        result["up_s"] = None
+    elapsed = 0.0
     tracker = Tracker(ctrl) if track else None
     if track:
         result.update(tracker=tracker, policy=ctrl.policy)
@@ -192,6 +223,11 @@ def run(task: str, schedule=SCHEDULE, handover: bool = False, prepare_s: float =
                 ctrl.ctrl_step(targets)
             if on_step is not None:
                 on_step(ctrl.mj_model, ctrl.mj_data)
+            elapsed += ctrl.cfg.policy_dt
+            if lying and result["up_s"] is None:
+                if getattr(ctrl.policy, "state", "up") != "up":
+                    continue
+                result["up_s"] = elapsed
             if fell(ctrl.mj_data):
                 result["fell"] = label
                 return result
@@ -284,6 +320,9 @@ def main() -> int:
     p.add_argument("--prepare-s", type=float, default=2.0)
     p.add_argument("--hang", action="store_true",
                    help="weld the trunk 1 m up, feet off the ground (a robot on a gantry)")
+    p.add_argument("--lying", choices=("front", "back", "left", "right"),
+                   help="start limp on the floor, on this side (a get-up task)")
+    p.add_argument("--seed", type=int, default=0, help="--lying: the random joint angles and heading")
     p.add_argument("--track", action="store_true",
                    help="print per-joint tracking error, range margin and peak torque")
     p.add_argument("--set", action="append", default=[], metavar="KEY=VALUE",
@@ -323,9 +362,13 @@ def main() -> int:
         if hasattr(policy, "duration_s"):
             seconds = policy.duration_s + 2.0
     schedule = SCHEDULE if seconds is None else [(seconds, (0.0, 0.0, 0.0), "run")]
+    if args.lying:
+        schedule = [(8.0, (0.0, 0.0, 0.0), "get up"), *schedule]
     r = run(args.task, schedule, handover=args.handover, prepare_s=args.prepare_s,
             on_step=film if args.video else None, hang=args.hang, policy_overrides=overrides,
-            track=args.track)
+            track=args.track, lying=args.lying, seed=args.seed)
+    if args.lying:
+        print("never up" if r["up_s"] is None else f"up {r['up_s']:.2f} s after A")
     if "tracker" in r:
         print_track(r["tracker"].summary())
     if r["fell"]:
