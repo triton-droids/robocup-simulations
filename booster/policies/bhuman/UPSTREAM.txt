@@ -7,6 +7,19 @@ Not modified.
   K1_kick_inner.onnx       Config/NeuralNets/Walk/K1_kick_inner.onnx    their current kick, 59 in, 13 out
   K1_kick_inner_soft.onnx  Config/NeuralNets/Walk/K1_kick_inner_soft.onnx  the older, softer kick
 
+Their get-up, the same files in two repositories: BHumanCodeRelease (the
+commit above, Config/NeuralNets/GetUpEngine/) and
+https://github.com/bhuman/MachineLearning commit c3fed81
+(IsaacGymRL/pre-trained/GetUp/), copied from the latter on 2026-12-27. Only
+the file names are changed.
+
+  K1_getup.onnx            K1.onnx                                      slow, face up and down, 73 in, 22 out
+  K1_getup_fast.onnx       K1_fast_standup.onnx (there: K1_fast.onnx)   fast, 72 in, 22 out
+
+booster/bhuman_getup.py runs them as Src/Modules/MotionControl/GetUpEngine/
+and Config/Robots/Default/K1/getUpEngine.cfg do. The training of the slow one
+is public (IsaacGymRL, task K1_Stand_Up); that of the fast one is not.
+
 How their robot code feeds them (inputs, outputs, gains, arm pose) is in
 Src/Modules/MotionControl/WalkingEngine/WalkingEngine.cpp and
 Config/Robots/Default/K1/{walkingEngine,motorParameters}.cfg of the same

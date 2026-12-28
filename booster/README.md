@@ -17,8 +17,9 @@ was trained with a size 1 ball on a flat floor.
 | `policies/k1_kick.pt` | The current kick policy (gated: walk part = `k1_walk.pt`), on clip `kick_R_p000_t01_swing15` | ours, see `policies/UPSTREAM.txt` |
 | `policies/k1_kick_aim.pt` | The aimed kick: same clip, follows the aim input (±15°); needs the ball seen through the kick, so not the default | ours, see `policies/UPSTREAM.txt` |
 | `policies/k1_kick_v1.pt`, `*_critic*.pt` | The first kick (clip `kick_R_p000_t01`) and the critics training starts from | ours |
-| `policies/bhuman/*.onnx` | B-Human's K1 walk and kicks (RoboCup 2026), to compare with ours | B-Human (their license), see `policies/bhuman/UPSTREAM.txt` |
+| `policies/bhuman/*.onnx` | B-Human's K1 walk, kicks and get-up (RoboCup 2026), to compare with ours | B-Human (their license), see `policies/bhuman/UPSTREAM.txt` |
 | `bhuman_k1.py` | Runs B-Human's networks in MuJoCo, fed as their robot code feeds them | ours, from B-Human's `WalkingEngine.cpp` |
+| `bhuman_getup.py` | Runs B-Human's get-up (fast, then slow) in MuJoCo and hands over to their walk; success table or video | ours, from B-Human's `GetUpEngine.cpp` |
 | `deploy_sim.py` | Rehearses a `booster_deploy` task in MuJoCo, headless, with the robot's code path; `--hang` welds the trunk (gantry), `--track` prints per-joint tracking and torque | ours |
 | `walk_robustness.py` | Booster's walk against B-Human's under latency, friction, mass, gain, push and sensor errors | ours |
 | `k1_ankle.py` | The real ankle's two-motor linkage as torque limits (80 % of peak): table from Booster's parallel model, numpy and torch; `--report` | ours |
@@ -412,6 +413,26 @@ PYTHONPATH=booster mjlab/.venv/bin/python -m k1_mjlab.scripts.kick_table --polic
 PYTHONPATH=booster mjlab/.venv/bin/python -m k1_mjlab.scripts.kick_table --sim mujoco --ball \
     --stance-gate --out runs/kick_table/k1_kick_mujoco_ball
 ```
+
+### B-Human's get-up
+
+`bhuman_getup.py` runs their two get-up networks in plain MuJoCo, sequenced as
+their `GetUpEngine.cpp` does: the fast one at once, and if it fails the slow one
+after 2 s limp and a prepare pose, three tries in all. Then `bhuman_k1.py`'s
+walk takes over. The robot starts face down, face up, on either side, or pushed
+over while walking. `--physics random` draws friction, delay, gains and trunk
+mass from the walk training's ranges. Simulation only: there is no
+`booster_deploy` task for it yet.
+
+```bash
+PYTHONPATH=booster mjlab/.venv/bin/python booster/bhuman_getup.py                     # success table (1 min)
+PYTHONPATH=booster mjlab/.venv/bin/python booster/bhuman_getup.py --physics nominal \
+    --video runs/bhuman/getup.mp4                                                     # one of each start
+PYTHONPATH=booster mjlab/.venv/bin/python booster/bhuman_getup.py --policies slow     # without the fast one
+```
+
+The fast one pushes off the floor with the head for a moment. Check what the
+head and its cameras take before running it on the robot.
 
 ### B-Human's kick training, ported (`Booster-K1-BKick`)
 
