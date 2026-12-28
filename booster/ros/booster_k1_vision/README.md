@@ -1,7 +1,7 @@
 # Booster K1 ball vision
 
 This ROS 2 package runs the K1 soccer detector independently of the custom humanoid's
-bringup. It includes three [ONNX models](assets/), [camera and tracking settings](config/k1_vision.yaml),
+bringup. It includes four [ONNX models](assets/), [camera and tracking settings](config/k1_vision.yaml),
 [detector](booster_k1_vision/football_detector.py), depth and apparent-size ranging,
 and the odometry-frame [ball tracker](booster_k1_vision/tracking/tracker.py).
 
@@ -84,6 +84,38 @@ To restore the previous CPU near-ball profile, set `sahi_fallback: false` and
 `roi_zoom_enable: false`, use `td-perception-vio-544x640.onnx` for `model_path`,
 `td-perception-vio-320x320.onnx` for `near_model_path`, and `confidence: 0.45`.
 
+### INT8 model for CPU inference
+
+`hsl-yolo26n-int8.onnx` is the same YOLO26n quantized to static INT8 for ONNX Runtime
+on the CPU. The detect head's output convolutions and the anchor decode after them stay
+float32 because quantizing them destroys ball detection. The
+[INT8 profile](config/k1_vision_int8.yaml) is `k1_vision.yaml` with only `model_path`
+changed.
+
+```bash
+ros2 launch booster_k1_vision k1_vision.launch.py \
+  params_file:="$(ros2 pkg prefix --share booster_k1_vision)/config/k1_vision_int8.yaml"
+```
+
+No TensorRT engine is built from this file, so `device: auto` runs it on the CPU. Keep
+the FP32 model and its FP16 engine on a Jetson GPU.
+
+[`scripts/quantize_yolo26n.py`](scripts/quantize_yolo26n.py) rebuilds the model byte
+for byte from `hsl-yolo26n.onnx` and the HSLVision test images, which are not stored in this
+repository. Pass their directory with `--data` or `HSLVISION_DIR`. Every eighth image
+calibrates, and the remaining images measure held-out AP50.
+
+```bash
+python scripts/quantize_yolo26n.py quantize           # assets/hsl-yolo26n-int8.onnx
+python scripts/quantize_yolo26n.py check-repro        # rebuild and compare SHA-256
+python scripts/quantize_yolo26n.py benchmark --write-provenance
+```
+
+`benchmark` also builds FP16, A16W8 and fully quantized INT8 models in
+`/tmp/k1_vision_quant_bench/` for comparison. Only the INT8 model belongs in `assets/`.
+The [INT8 record](assets/HSL_YOLO26N_INT8_SOURCE.json) lists the hashes, excluded nodes,
+calibration split and benchmark results.
+
 The launch file isolates the legacy chase request on `/ball_chase/legacy_cmd_vel`.
 Kick and shoot are disabled. The upstream custom-humanoid shooting mode needs that robot's
 leg model and localization packages and is outside the K1 vision configuration.
@@ -154,6 +186,7 @@ on `feat/platform-abstraction`. The Python code comes from `humanoid_ball_chase`
 The ROS package names are distinct so both repositories can be built together.
 Camera and tracker settings follow `booster_k1_real`. The conditional tile search
 follows `td_perception/scripts/sahi_inference.py`. See [YOLO26n origin](assets/HSL_YOLO26N_SOURCE.json),
+[INT8 derivation](assets/HSL_YOLO26N_INT8_SOURCE.json),
 [VIO model origin](assets/VIO_MODEL_SOURCE.json) and
 [resized model hashes](assets/VIO_RESIZED_SOURCE.json) for training provenance and the
 AGPL-3.0 license recorded in their metadata.
