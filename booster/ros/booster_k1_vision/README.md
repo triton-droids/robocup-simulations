@@ -121,18 +121,18 @@ or optical frame IDs differ, the K1 profile drops that optional depth image.
 
 ## Optional gaze tracking
 
-With the existing `platform_interfaces` messages from `embedded/control/platform_interfaces`
-built and sourced, build the [gaze node](../booster_k1_gaze/src/gaze_tracker_node.cpp) too.
+The gaze node is `gaze_tracker_node` from `embedded/perception/humanoid_vision`. Build and source
+`humanoid_vision` and `platform_interfaces` from `embedded` first. Without them this option stops
+the launch with a package-not-found error.
 
 ```bash
-python -m colcon build --base-paths booster/ros/booster_k1_vision booster/ros/booster_k1_gaze --symlink-install
-source install/setup.bash
 ros2 launch booster_k1_vision k1_vision.launch.py enable_gaze_tracking:=true
 ```
 
 Gaze publishes `/platform/gaze_target` for the [Booster adapter](../booster_platform_adapter/README.md).
 An active adapter can move the head. Use a dry-run adapter for testing. Run one vision
-publisher and one gaze tracker per robot. The existing full-stack launch in `embedded`
+publisher and one gaze tracker per robot. To start the adapter, safety supervisor, vision and gaze
+together, use `booster_robot.launch.py enable_vision:=true` from that package. The existing full-stack launch in `embedded`
 still starts its original nodes.
 
 ## Test without ROS
@@ -151,8 +151,7 @@ ROS message tests run when the ROS Python packages are available.
 
 Copied from [triton-droids/embedded](https://github.com/triton-droids/embedded/tree/bfeb56dedc4e8c9f2e2da2eeabc4a90becdbb1e7/perception)
 on `feat/platform-abstraction`. The Python code comes from `humanoid_ball_chase` (MIT).
-The separate gaze node comes from `humanoid_vision`, whose manifest leaves the license
-unspecified. The ROS package names are distinct so both repositories can be built together.
+The ROS package names are distinct so both repositories can be built together.
 Camera and tracker settings follow `booster_k1_real`. The conditional tile search
 follows `td_perception/scripts/sahi_inference.py`. See [YOLO26n origin](assets/HSL_YOLO26N_SOURCE.json),
 [VIO model origin](assets/VIO_MODEL_SOURCE.json) and

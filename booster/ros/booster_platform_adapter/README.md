@@ -156,7 +156,15 @@ ros2 launch booster_platform_adapter booster_robot.launch.py \
 ros2 launch booster_platform_adapter booster_robot.launch.py \
   platform_model:=booster_k1 dry_run:=false sdk_backend:=auto \
   use_soccer_mode:=true enable_gaze_tracking:=true
+
+# Dry-run adapter + safety + K1 ball vision + gaze
+ros2 launch booster_platform_adapter booster_robot.launch.py \
+  platform_model:=booster_k1 dry_run:=true booster_topic_prefix:=/ \
+  enable_vision:=true enable_gaze_tracking:=true
 ```
+
+`enable_vision:=true` needs [`booster_k1_vision`](../booster_k1_vision/README.md) and its Python
+requirements. Do not combine it with `embedded`'s full-stack profiles: they start their own detector.
 
 ### 4. Full Stack via `embedded` Launch Profiles
 
@@ -187,6 +195,9 @@ ros2 launch launch/run.launch.py profile:=booster_k1_first_boot \
 | `enable_safety` | `true` | `booster_robot` | Start `humanoid_safety` supervisor (`config/safety_booster.yaml`) |
 | `enable_gaze_tracking` | `false` | `booster_robot` | Start `humanoid_vision/gaze_tracker_node` |
 | `camera_info_topic` | `''` | `booster_robot` | Empty auto-picks K1 `/boostercamera/head/depth/camera_info` or T1 D435 `camera_info` |
+| `enable_vision` | `false` | `booster_robot` | K1 only: start `booster_k1_vision`. With `enable_gaze_tracking:=true` its parameters also configure the gaze node, and `camera_info_topic` is ignored |
+| `vision_params_file` | `''` | `booster_robot` | Vision and gaze parameters (empty: `k1_vision.yaml`) |
+| `vision_publish_camera_tf` | `false` | `booster_robot` | Publish the `default_cam` transform needed by `k1_vision_raw.yaml` |
 | `enable_action_mux` | `false` | `booster_robot` | Start `humanoid_bringup/action_mux_node` |
 | `restamp_imu_to_local_clock` | `false` | `booster_robot` | Re-stamp incoming IMU messages to local ROS clock on cross-board setups |
 

@@ -712,6 +712,44 @@ def test_booster_robot_launch_evaluates_without_embedded_packages():
     assert ('booster_platform_adapter', 'booster_adapter_node') in nodes
 
 
+def _robot_launch_actions(**overrides):
+    import importlib.util
+
+    from launch import LaunchContext
+    from launch.actions import DeclareLaunchArgument, OpaqueFunction
+
+    path = Path(__file__).resolve().parents[1] / 'launch' / 'booster_robot.launch.py'
+    spec = importlib.util.spec_from_file_location('booster_robot_launch_under_test', path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    ctx = LaunchContext()
+    ctx.launch_configurations.update(overrides)
+    entities = mod.generate_launch_description().entities
+    for ent in entities:
+        if isinstance(ent, DeclareLaunchArgument):
+            ent.visit(ctx)
+    return [e for e in entities if isinstance(e, OpaqueFunction)][-1].execute(ctx)
+
+
+@pytest.mark.parametrize('vision', ['false', 'true'])
+def test_robot_launch_starts_one_gaze_node(vision):
+    """With vision on, k1_vision.launch.py starts the gaze node, so this launch must not."""
+    from launch.actions import GroupAction
+    from launch_ros.actions import Node
+
+    actions = _robot_launch_actions(
+        enable_safety='false', enable_vision=vision, enable_gaze_tracking='true')
+    own_gaze = [a for a in actions if isinstance(a, Node)
+                and a._Node__node_executable == 'gaze_tracker_node']
+    groups = [a for a in actions if isinstance(a, GroupAction)]
+    assert (len(own_gaze), len(groups)) == ((0, 1) if vision == 'true' else (1, 0))
+
+
+def test_robot_launch_rejects_vision_on_t1():
+    with pytest.raises(ValueError, match='booster_k1'):
+        _robot_launch_actions(platform_model='booster_t1', enable_vision='true')
+
+
 def test_adapter_drives_mujoco_k1_end_to_end():
     """HighLevelAction topic -> adapter -> simulated K1 walking -> rt/odom -> adapter -> /odom.
 

@@ -22,7 +22,8 @@
   <exec_depend>launch</exec_depend>
   <exec_depend>launch_ros</exec_depend>
   <!-- booster_robot.launch.py also starts embedded's humanoid_safety, humanoid_vision and
-       humanoid_bringup when its enable_* flags are on; they are not dependencies of the adapter. -->
+       humanoid_bringup, and this repo's booster_k1_vision, when its enable_* flags are on;
+       they are not dependencies of the adapter. -->
 
   <test_depend>python3-pytest</test_depend>
 

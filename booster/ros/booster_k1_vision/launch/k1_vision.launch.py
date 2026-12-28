@@ -60,9 +60,11 @@ def generate_launch_description():
                     ("/walk/kick", "/ball_chase/legacy_kick"),
                 ],
             ),
+            # From triton-droids/embedded, as in booster_platform_adapter's booster_robot.launch.py.
             Node(
-                package="booster_k1_gaze",
+                package="humanoid_vision",
                 executable="gaze_tracker_node",
+                name="gaze_tracker_node",
                 output="screen",
                 condition=IfCondition(LaunchConfiguration("enable_gaze_tracking")),
                 parameters=[config],

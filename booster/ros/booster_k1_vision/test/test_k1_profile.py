@@ -1,13 +1,16 @@
 """Exercise the K1 launch settings with both real ONNX networks on CPU."""
 
+import importlib.util
 from pathlib import Path
 from unittest.mock import patch
 
 import numpy as np
+import pytest
 import yaml
 from booster_k1_vision.football_detector import FootballDetector
 
-CONFIG = Path(__file__).resolve().parents[1] / "config" / "k1_vision.yaml"
+ROOT = Path(__file__).resolve().parents[1]
+CONFIG = ROOT / "config" / "k1_vision.yaml"
 
 
 def test_k1_yolo26_runs_five_letterboxed_views_on_a_miss():
@@ -53,6 +56,22 @@ def test_legacy_vio_models_run_on_camera_input():
     assert detector.detect(frame, depth, intrinsics) is None
     assert detector.last_search == "full"
     assert detector._last_box is None
+
+
+def test_k1_launch_names_an_existing_gaze_package():
+    pytest.importorskip("launch_ros")
+    from launch_ros.actions import Node
+
+    path = ROOT / "launch" / "k1_vision.launch.py"
+    spec = importlib.util.spec_from_file_location("k1_vision_launch", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    gaze = [
+        e
+        for e in module.generate_launch_description().entities
+        if isinstance(e, Node) and e._Node__node_executable == "gaze_tracker_node"
+    ]
+    assert [e._Node__package for e in gaze] == ["humanoid_vision"]
 
 
 def test_k1_gaze_uses_rgb_intrinsics_and_head_limits():

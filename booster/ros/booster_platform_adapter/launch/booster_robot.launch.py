@@ -1,9 +1,10 @@
-"""Booster K1/T1 under triton-droids/embedded's generic stack (adapter + safety + optional mux/gaze).
+"""Booster K1/T1 under triton-droids/embedded's generic stack (adapter + safety + optional vision/mux/gaze).
 
 Besides this package, it launches three packages from triton-droids/embedded that this repo does
 not contain: `humanoid_safety` (safety.launch.py), `humanoid_vision` (gaze_tracker_node) and
 `humanoid_bringup` (action_mux_node). Build them from embedded in the same workspace, or turn
 each off (enable_safety / enable_gaze_tracking / enable_action_mux:=false).
+enable_vision:=true (K1 only) adds this repo's `booster_k1_vision`.
 `booster_adapter.launch.py` starts the adapter alone and needs none of them.
 """
 from __future__ import annotations
@@ -106,7 +107,39 @@ def _build_booster_nodes(context):
             )
         )
 
-    if _flag(context, 'enable_gaze_tracking'):
+    enable_gaze = _flag(context, 'enable_gaze_tracking')
+    if _flag(context, 'enable_vision'):
+        if model != 'booster_k1':
+            raise ValueError(f'enable_vision:=true supports only booster_k1, got {model!r}')
+        vision_args = {
+            'publish_camera_tf': arg('vision_publish_camera_tf'),
+            'enable_gaze_tracking': str(enable_gaze).lower(),
+        }
+        vision_params = arg('vision_params_file').perform(context).strip()
+        if vision_params:
+            vision_args['params_file'] = vision_params
+        actions.append(
+            GroupAction(
+                scoped=True,
+                actions=[
+                    IncludeLaunchDescription(
+                        PythonLaunchDescriptionSource(
+                            PathJoinSubstitution([
+                                FindPackageShare('booster_k1_vision'),
+                                'launch',
+                                'k1_vision.launch.py',
+                            ])
+                        ),
+                        launch_arguments=vision_args.items(),
+                    )
+                ],
+            )
+        )
+        # The vision launch starts the one gaze node, with the timeout, delay and
+        # CameraInfo topic that match the detector.
+        enable_gaze = False
+
+    if enable_gaze:
         yaw_min = float(head_caps.get('yaw_min_rad') if head_caps.get('yaw_min_rad') is not None else -1.0)
         yaw_max = float(head_caps.get('yaw_max_rad') if head_caps.get('yaw_max_rad') is not None else 1.0)
         pitch_min = float(head_caps.get('pitch_min_rad') if head_caps.get('pitch_min_rad') is not None else -0.3)
@@ -208,6 +241,18 @@ def generate_launch_description():
         DeclareLaunchArgument('trip_on_imu_timeout', default_value=''),
         DeclareLaunchArgument('enable_action_mux', default_value='false', choices=['true', 'false']),
         DeclareLaunchArgument('enable_gaze_tracking', default_value='false', choices=['true', 'false']),
+        DeclareLaunchArgument(
+            'enable_vision', default_value='false', choices=['true', 'false'],
+            description='booster_k1 only: start booster_k1_vision (ball detection and tracking)',
+        ),
+        DeclareLaunchArgument(
+            'vision_params_file', default_value='',
+            description='enable_vision:=true: parameters for vision and gaze (empty: k1_vision.yaml)',
+        ),
+        DeclareLaunchArgument(
+            'vision_publish_camera_tf', default_value='false', choices=['true', 'false'],
+            description='enable_vision:=true: publish the default_cam transform for raw RGB',
+        ),
         DeclareLaunchArgument(
             'camera_info_topic', default_value='',
             description='enable_gaze_tracking:=true: CameraInfo topic for gaze_tracker_node (empty: /boostercamera/head/depth/camera_info on booster_k1, /camera/camera/color/camera_info on booster_t1)',
