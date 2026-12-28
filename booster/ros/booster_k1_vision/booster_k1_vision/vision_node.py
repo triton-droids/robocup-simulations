@@ -82,8 +82,8 @@ class _Target:
 class BallChaseVision(Node):
     """Detect one ball in synchronized RGB-D frames and publish bounded chase.
 
-    RGB is decoded as ``rgb8``.  Aligned depth accepts only ``16UC1``
-    (millimetres) or ``32FC1`` (metres).  The color, depth, and CameraInfo
+    RGB is decoded as ``rgb8`` (or ``nv12``).  Aligned depth accepts ``16UC1``,
+    ``mono16`` (millimetres), or ``32FC1`` (metres).  The color, depth, and CameraInfo
     headers must have identical stamps and identical frame IDs.  A CameraInfo
     frame is required for every detection; intrinsics are not cached across
     frames because a cached calibration would hide a stream mismatch.
@@ -1029,7 +1029,7 @@ class BallChaseVision(Node):
     def _decode_depth(self, msg: Image, color_msg: Image,
                       rgb: np.ndarray, depth_cal: Optional[DepthColorCalibration] = None) -> np.ndarray:
         """Decode aligned or native depth and normalize it to metres as float32."""
-        if msg.encoding not in ("16UC1", "32FC1"):
+        if msg.encoding not in ("16UC1", "mono16", "32FC1"):
             raise _FrameRejected("unsupported_depth_encoding", False)
         aligned = depth_cal is None or depth_cal.is_aligned
         expected_w = color_msg.width if aligned else depth_cal.depth_width
@@ -1044,7 +1044,7 @@ class BallChaseVision(Node):
                 f"depth_decode_failed:{type(exc).__name__}", False) from exc
         if raw.shape != (expected_h, expected_w):
             raise _FrameRejected("depth_size_mismatch", False)
-        if msg.encoding == "16UC1":
+        if msg.encoding in ("16UC1", "mono16"):
             if raw.dtype != np.uint16:
                 raise _FrameRejected("invalid_depth_dtype", False)
             depth_m = raw.astype(np.float32) * np.float32(0.001)

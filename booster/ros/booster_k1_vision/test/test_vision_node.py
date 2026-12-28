@@ -583,3 +583,14 @@ def test_diagnostics_follow_accepted_frame_and_clear_on_miss(node):
     assert status["depth_source"] is status["ball_distance_m"] is None
     assert status["rgb_depth_skew_ms"] is status["detection_search"] is None
     assert status["inference_ms"] >= 0
+
+
+def test_mono16_depth_encoding_decodes_millimetres(node):
+    """Physical Booster K1 StereoNetNode publishes aligned millimetre depth as mono16."""
+    color, depth, _ = frame(node)
+    depth.encoding = "mono16"
+    rgb = node._decode_rgb(color)
+    depth_m = node._decode_depth(depth, color, rgb)
+    assert depth_m.dtype == np.float32
+    assert depth_m.shape == (color.height, color.width)
+    assert np.allclose(depth_m, 2.0, atol=1e-3)
