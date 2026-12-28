@@ -4,6 +4,7 @@ B-Human walk port in booster_deploy checked against bhuman_k1.py.
     PYTHONPATH=booster mjlab/.venv/bin/python -m unittest booster.tests.test_deploy_sim
 """
 
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -189,6 +190,59 @@ class DeploySimTest(unittest.TestCase):
         self.assertFalse(r["stopped"])
         self.assertGreater(r["speeds"]["vx 0.6"], 0.45)
         self.assertLess(r["speeds"]["stop"], 0.25)
+
+    def test_kick_export_reproduces_their_file(self):
+        """bwalk_export.py on B-Human's own kick checkpoint gives their K1_kick_inner.onnx."""
+        import bhuman_k1 as B
+        import bwalk_export
+        import onnxruntime as ort
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ours = bwalk_export.export(B.MODELS / "K1_kick_inner.pth", Path(tmp) / "kick")
+            run = lambda f, v: ort.InferenceSession(str(f), providers=["CPUExecutionProvider"]).run(  # noqa: E731
+                None, {"input": v})[0]
+            v = np.random.default_rng(0).standard_normal((16, B.KICK_DIM)).astype(np.float32)
+            np.testing.assert_allclose(run(ours, v), run(B.MODELS / "K1_kick_inner.onnx", v), atol=1e-6)
+
+    def test_soccer_tasks_with_our_networks(self):
+        """k1_soccer_bt_kick_v1 and k1_soccer_bt_ours_v1: our files are the ones loaded; chase on,
+        the stack asks for a kick at a tracked ball, the kick network runs its window and the
+        walk stands the robot again, without a fall. (No ball in this model: the hit itself is
+        checked with a ball in bhuman_k1.run_kick.)"""
+        import deploy_sim
+
+        for task, walk, kick in (("k1_soccer_bt_kick_v1", "K1_walk.onnx", "K1_kick_rolling_v1.onnx"),
+                                 ("k1_soccer_bt_ours_v1", "K1_walk_rough_v1.onnx", "K1_kick_rolling_v1.onnx")):
+            with self.subTest(task=task):
+                ctrl = deploy_sim.make_controller(task)
+                cfg = ctrl.cfg.policy
+                self.assertTrue(cfg.checkpoint_path.endswith(walk))
+                self.assertTrue(cfg.kick_checkpoint_path.endswith(kick))
+                self.assertTrue(cfg.kick_from_stack)
+                asked, pressed = [], []
+                ctrl.tracked_ball = lambda: (0.5, 0.05, 0.3, 0.2)
+                ctrl.stack_kick = lambda: bool(asked and asked.pop())
+                ctrl.stack_stop = lambda: ("", False)
+                ctrl.kick_requested = lambda: bool(pressed and pressed.pop())  # Y
+                ctrl.action_velocity = lambda: (0.15, 0.0, 0.0, 0.0)  # the stack: walk to the ball
+                ctrl.update_state()
+                ctrl.start()
+                kicking = 0
+                for i in range(round((3.0 + cfg.kick_s + 3.0) / ctrl.cfg.policy_dt)):
+                    if i == 50:
+                        pressed.append(True)
+                    if i == 150:  # out of the chase's walk, as on the robot
+                        asked.append(True)
+                    ctrl.update_state()
+                    ctrl.ctrl_step(ctrl.policy_step())
+                    kicking += ctrl.policy.kicking
+                    if i == 149:
+                        self.assertTrue(ctrl.policy.chasing)
+                        self.assertGreater(float(ctrl.mj_data.qvel[0]), 0.05)  # it walks
+                    self.assertFalse(deploy_sim.fell(ctrl.mj_data), f"call {i}")
+                self.assertEqual(ctrl.policy.kicks, 1)
+                self.assertGreater(kicking, 0.9 * cfg.kick_s / ctrl.cfg.policy_dt)
+                self.assertFalse(ctrl.policy.kicking)  # the walk has the robot again
 
     def test_booster_walk_task(self):
         import deploy_sim

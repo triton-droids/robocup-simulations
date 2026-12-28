@@ -75,6 +75,16 @@ the code:
 - Anything that runs on the real robot is tested in MuJoCo first; first runs on hardware are on
   a gantry with someone at the emergency stop.
 
+- **Every run on the robot is logged.** `deploy.py` does it by itself
+  (`booster_deploy/utils/run_log.py`): each run leaves `~/triton/logs/runs/<time>_<task>/` with
+  `run.json` (task, command line, deployed version, start, end, how it ended) and `console.log`
+  (all it printed, the kicks and stops included). Pass `--note "<where and how>"` (gantry or
+  floor, ball, battery, who was at the stop). Don't start a policy on the robot any other way,
+  don't add a switch that turns the log off, and a new task prints one line for each thing it
+  decides (a kick started, why it ended, why chasing stopped) so the log says what it did. After
+  a session, copy the new run folders to `runs/robot/` here and name them in the commit message
+  that reports the result.
+
 - **Robot and Jetson:** agents run only read-only commands there on their own (listing, reading
   files, `ros2 topic echo/info/hz`, status checks). Anything that runs a program, moves the robot
   or changes the robot (`deploy.py`, publishing topics, mode changes, copying files, starting
