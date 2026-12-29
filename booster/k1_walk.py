@@ -147,12 +147,15 @@ class K1WalkPolicy:
         return self.actor(history)
 
 
-def make_sim(ball: bool = False) -> tuple[mujoco.MjModel, mujoco.MjData]:
-    if ball:  # the kick ball (k1_mjlab/ball.py), last in the model, parked
+def make_sim(ball: bool = False, ball_size: tuple[float, float] | None = None
+             ) -> tuple[mujoco.MjModel, mujoco.MjData]:
+    """ball: the kick ball (k1_mjlab/ball.py), last in the model, parked;
+    ball_size (radius m, mass kg) replaces its default size 1 ball."""
+    if ball:
         from k1_mjlab.ball import ball_spec
 
         spec = mujoco.MjSpec.from_file(str(MJCF))
-        spec.attach(ball_spec(), frame=spec.worldbody.add_frame())
+        spec.attach(ball_spec(*(ball_size or ())), frame=spec.worldbody.add_frame())
         model = spec.compile()
     else:
         model = mujoco.MjModel.from_xml_path(str(MJCF))
