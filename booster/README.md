@@ -40,6 +40,21 @@ After cloning, fetch the submodule with `git submodule update --init booster/boo
 The files copied from Booster are unchanged. Each folder's `UPSTREAM.txt` names
 the upstream commit, so later changes upstream can be compared with `git diff`.
 
+## Unified K1 workspace (`booster/scripts/k1_workspace.sh`)
+
+All K1-specific ROS 2 packages (`booster/ros/booster_sdk_client`,
+`booster/ros/booster_platform_adapter`, `booster/ros/booster_k1_vision`),
+RL deploy networks (`booster/booster_deploy`: `K1_walk_rough_v1.onnx`,
+`K1_kick_rolling_v1.onnx`, `K1_getup.onnx`), and K1 helper scripts
+(`booster/scripts/`) live together in this repository and build into a single
+colcon workspace alongside `triton-droids/embedded`'s universal layer:
+
+```bash
+booster/scripts/k1_workspace.sh build --sequential       # Universal + all 3 Booster/K1 ROS pkgs -> install/booster
+booster/scripts/k1_workspace.sh launch rl_soccer         # Auto-routes platform=booster_k1 (uses booster_k1_vision R3 INT8)
+booster/scripts/k1_workspace.sh deploy k1_soccer_bt_kick_v1  # Or k1_soccer_bt_ours_v1 / k1_bhuman_getup
+```
+
 ## Run the walking policy
 
 ```bash
