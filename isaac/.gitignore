@@ -1,0 +1,7 @@
+__pycache__/
+*.mp4
+*.npz
+*.rrd
+policies/k1_walk.pt
+motions/
+assets/K1/meshes/
