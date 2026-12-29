@@ -34,6 +34,7 @@ def kick_table(
     stop_s: float = antioch.param(1.0, description="Seconds stopped before the kick", ge=0.0),
     after_s: float = antioch.param(1.0, description="Seconds after the clip that still count", ge=0.0),
     ball: bool = antioch.param(False, description="A real ball, and the ball columns"),
+    stance_gate: bool = antioch.param(False, description="Re-step until feet match clip stance before kicking"),
     seed: int = antioch.param(0),
 ) -> None:
     """Kick success table: no fall (and with a ball, hit) by walk speed before the kick."""
@@ -47,6 +48,8 @@ def kick_table(
            "--after-s", str(after_s), "--seed", str(seed), "--out", str(out)]
     if ball:
         cmd.append("--ball")
+    if stance_gate:
+        cmd.append("--stance-gate")
     env = dict(os.environ, PYTHONPATH=str(PROJECT / "booster"), MUJOCO_GL="egl")
     subprocess.run(cmd, cwd=PROJECT, env=env, check=True)
 
