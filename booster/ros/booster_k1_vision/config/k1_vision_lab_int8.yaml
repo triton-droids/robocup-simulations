@@ -1,0 +1,46 @@
+# K1 camera and tracker settings from booster_k1_real, with lab-adapted YOLO26n INT8 and SAHI.
+ball_chase_vision:
+  ros__parameters:
+    detector: football_yolo
+    device: auto
+    model_path: hsl-yolo26n-lab-int8.onnx
+    near_model_path: ""  # Keep the same YOLO26n weights for every view.
+    confidence: 0.25
+    sahi_fallback: true
+    sahi_crop_confidence: 0.49
+    max_detection_rate_hz: 5.0
+    roi_zoom_enable: true
+    sensor_thread: true
+    # K1 depth is documented as aligned to the rectified left image.
+    rgb_topic: /boostercamera/head/rgb
+    camera_info_topic: /boostercamera/head/rgb/camera_info
+    depth_topic: /boostercamera/head/depth
+    depth_camera_info_topic: /boostercamera/head/depth/camera_info
+    align_depth: true
+    require_depth: false
+    restamp_image_to_local_clock: false
+    ball_diameter_m: 0.19
+    ball_radius: 0.095
+    mono_box_scale: 1.042
+    world_model: true
+    odom_tf_max_lag_s: 0.3
+    tf_ignored_frames: "head_point"
+    tracker.confirm_window: 2.0
+    tracker.tentative_timeout: 1.5
+    target_timeout_s: 2.0
+    kick: false
+    shoot: false
+
+gaze_tracker_node:
+  ros__parameters:
+    target_topic: /ball_chase/head_target
+    camera_info_topic: /boostercamera/head/rgb/camera_info
+    imu_topic: /imu/data
+    gaze_topic: /platform/gaze_target
+    fallback_yaw_topic: /task_bt/head_yaw_rad
+    target_timeout_s: 2.0
+    delay_compensation_s: 0.15
+    yaw_min_rad: -1.012
+    yaw_max_rad: 1.012
+    pitch_min_rad: -0.314
+    pitch_max_rad: 0.794

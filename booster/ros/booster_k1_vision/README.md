@@ -1,7 +1,7 @@
 # Booster K1 ball vision
 
 This ROS 2 package runs the K1 soccer detector independently of the custom humanoid's
-bringup. It includes four [ONNX models](assets/), [camera and tracking settings](config/k1_vision.yaml),
+bringup. It includes five [ONNX models](assets/), [camera and tracking settings](config/k1_vision.yaml),
 [detector](booster_k1_vision/football_detector.py), depth and apparent-size ranging,
 and the odometry-frame [ball tracker](booster_k1_vision/tracking/tracker.py).
 
@@ -116,6 +116,19 @@ python scripts/quantize_yolo26n.py benchmark --write-provenance
 The [INT8 record](assets/HSL_YOLO26N_INT8_SOURCE.json) lists the hashes, excluded nodes,
 calibration split and benchmark results.
 
+For indoor concrete lab testing, `hsl-yolo26n-lab-int8.onnx` fine-tunes `hsl-yolo26n.pt`
+on HSLVision plus audited indoor lab positives and hard negatives (swivel chair bases,
+gantry casters, and indoor non-soccer balls) before applying the same static INT8
+quantization with a float32 decode tail. Select it with the
+[lab INT8 profile](config/k1_vision_lab_int8.yaml); see the
+[lab INT8 record](assets/HSL_YOLO26N_LAB_INT8_SOURCE.json) for training and quantization
+provenance.
+
+```bash
+ros2 launch booster_k1_vision k1_vision.launch.py \
+  params_file:="$(ros2 pkg prefix --share booster_k1_vision)/config/k1_vision_lab_int8.yaml"
+```
+
 The launch file isolates the legacy chase request on `/ball_chase/legacy_cmd_vel`.
 Kick and shoot are disabled. The upstream custom-humanoid shooting mode needs that robot's
 leg model and localization packages and is outside the K1 vision configuration.
@@ -187,6 +200,7 @@ The ROS package names are distinct so both repositories can be built together.
 Camera and tracker settings follow `booster_k1_real`. The conditional tile search
 follows `td_perception/scripts/sahi_inference.py`. See [YOLO26n origin](assets/HSL_YOLO26N_SOURCE.json),
 [INT8 derivation](assets/HSL_YOLO26N_INT8_SOURCE.json),
+[lab INT8 derivation](assets/HSL_YOLO26N_LAB_INT8_SOURCE.json),
 [VIO model origin](assets/VIO_MODEL_SOURCE.json) and
 [resized model hashes](assets/VIO_RESIZED_SOURCE.json) for training provenance and the
 AGPL-3.0 license recorded in their metadata.
