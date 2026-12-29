@@ -116,10 +116,11 @@ python scripts/quantize_yolo26n.py benchmark --write-provenance
 The [INT8 record](assets/HSL_YOLO26N_INT8_SOURCE.json) lists the hashes, excluded nodes,
 calibration split and benchmark results.
 
-For indoor concrete lab testing, `hsl-yolo26n-lab-int8.onnx` fine-tunes `hsl-yolo26n.pt`
-on HSLVision plus audited indoor lab positives and hard negatives (swivel chair bases,
-gantry casters, and indoor non-soccer balls) before applying the same static INT8
-quantization with a float32 decode tail. Select it with the
+For combined turf and indoor concrete lab testing, `hsl-yolo26n-lab-int8.onnx` fine-tunes
+`hsl-yolo26n.pt` on the full 7-class HSLVision dataset plus audited indoor lab balls,
+Booster K1 robot detections, and hard negatives (swivel chair bases, gantry casters, and
+indoor non-soccer balls), then applies static QDQ INT8 quantization with mixed calibration
+(114 HSLVision + 32 indoor lab images) and a float32 decode tail. Select it with the
 [lab INT8 profile](config/k1_vision_lab_int8.yaml); see the
 [lab INT8 record](assets/HSL_YOLO26N_LAB_INT8_SOURCE.json) for training and quantization
 provenance.

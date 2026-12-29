@@ -21,7 +21,7 @@ ball_chase_vision:
     restamp_image_to_local_clock: false
     ball_diameter_m: 0.19
     ball_radius: 0.095
-    mono_box_scale: 1.042
+    mono_box_scale: 1.0
     world_model: true
     odom_tf_max_lag_s: 0.3
     tf_ignored_frames: "head_point"
