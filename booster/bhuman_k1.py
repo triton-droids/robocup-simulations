@@ -92,6 +92,7 @@ KICK_DIM = 59
 # A command under all three is "slow" (slowWalkStepSpeed): m/s, m/s, rad/s.
 SLOW_STEP = (0.075, 0.030, math.radians(10.0))
 LOW_SPEED_STAND_S = 1.0  # timeLowWalkSpeedForStand
+ARM_BLEND_S = 1.0  # armInterpolationTime, after another motion (reset(request))
 STAND_ANKLE_STIFFNESS = (0.6, 0.8)  # standAnkleStiffness, of the ankle pitch gains
 STAND_ANKLE = np.array([JOINTS.index("left_ankle_pitch_joint"), JOINTS.index("right_ankle_pitch_joint")])
 
@@ -212,13 +213,19 @@ class BHumanK1:
         self.target_speed = speeds[1] if self.strong else float(np.clip(target_speed or speeds[1], *speeds))
         self.reset()
 
-    def reset(self) -> None:
+    def reset(self, request: np.ndarray | None = None) -> None:
+        """request: the joint targets of the motion before (the get-up,
+        bhuman_getup.py). The walk then starts as theirs does after another
+        motion: from those targets, stepping for LOW_SPEED_STAND_S before it
+        may stand, the arms blended over ARM_BLEND_S. None: from rest."""
+        self.request = None if request is None else np.asarray(request, np.float32).copy()
         self.history: deque | None = None  # newest first, as their ring buffer
         self.last_target = STAND_POSE.copy()
         self.t_base = 0.0
         self.raw_freq = self.freq = FREQ_BASE  # WalkPhase starts both at the base
         self.walking = False
-        self.slow_walk_start = -LOW_SPEED_STAND_S  # from rest a zero command stands at once
+        # From rest a zero command stands at once.
+        self.slow_walk_start = -LOW_SPEED_STAND_S if request is None else 0.0
         self.last_ball_dist = 0.0
         self.old_ball = np.zeros(2)
         self.time = 0.0
@@ -284,7 +291,8 @@ class BHumanK1:
             # Their last targets start as the joint request before the walk;
             # the measured angles stand in for it (on the robot, after
             # Booster's walk, they are all this port has).
-            self.last_target = data.qpos[7:NQ].astype(np.float32).copy()
+            self.last_target = (data.qpos[7:NQ].astype(np.float32).copy() if self.request is None
+                                else self.request.copy())
             self.history = deque(maxlen=HISTORY)
             for _ in range(HISTORY):
                 self._push(model, data, init=True)
@@ -327,6 +335,9 @@ class BHumanK1:
         target[LEG] = np.clip(out[:12], -ACTION_CLIP, ACTION_CLIP) + OFFSET
         if self.arm_swing:
             target[ARMS] = arm_pose(*self._feet_x(model, data))
+        if self.request is not None:  # their two blends (calcArmJoints, calcJoints), both linear
+            ratio = min(self.time / ARM_BLEND_S, 1.0)
+            target[ARMS] = self.request[ARMS] + ratio**2 * (target[ARMS] - self.request[ARMS])
         self.last_target = target.copy()
         kp, kd = KP.copy(), KD.copy()
         if not walking:
