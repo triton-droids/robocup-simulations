@@ -2,3 +2,7 @@
 	path = booster/booster_deploy
 	url = https://github.com/triton-droids/booster_deploy
 	branch = k1-unified
+[submodule "booster/humanoid_universal"]
+	path = booster/humanoid_universal
+	url = https://github.com/triton-droids/humanoid_universal
+	branch = main

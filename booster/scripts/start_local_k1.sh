@@ -22,14 +22,14 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BOOSTER_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 SIM_REPO_DIR="$(cd "$BOOSTER_DIR/.." && pwd)"
+UNI_DIR="${UNIVERSAL_DIR:-$BOOSTER_DIR/humanoid_universal}"
+WS_SETUP="${K1_WS_DIR:-$BOOSTER_DIR/ws}/install/setup.bash"
 if [ -n "${EMBEDDED_DIR:-}" ]; then
   REPO_DIR="$EMBEDDED_DIR"
 elif [ -d "$SIM_REPO_DIR/../real-port-no-sim" ]; then
   REPO_DIR="$(cd "$SIM_REPO_DIR/../real-port-no-sim" && pwd)"
-elif [ -d "$HOME/triton/embedded" ]; then
-  REPO_DIR="$HOME/triton/embedded"
 else
-  REPO_DIR="$SIM_REPO_DIR/../embedded"
+  REPO_DIR="$UNI_DIR"
 fi
 LOG_DIR="/tmp/triton_local_k1_logs"
 mkdir -p "$LOG_DIR"
@@ -73,7 +73,11 @@ stop_all() {
 setup_base_env() {
   set +u
   source /opt/ros/jazzy/setup.bash
-  source "$REPO_DIR/install/booster/setup.bash"
+  if [ -f "$WS_SETUP" ]; then
+    source "$WS_SETUP"
+  elif [ -f "$REPO_DIR/install/booster/setup.bash" ]; then
+    source "$REPO_DIR/install/booster/setup.bash"
+  fi
   set -u
   export RMW_IMPLEMENTATION=rmw_fastrtps_cpp
   export OMP_NUM_THREADS=2
@@ -143,7 +147,7 @@ sleep 1
 
 if [ "$MODE" = "dry" ]; then
   echo "[start_local_k1] Launching full Booster K1 dry-run stack on LOCALHOST (ZERO motor commands)..."
-  nohup ros2 launch "$REPO_DIR/launch/run.launch.py" \
+  nohup ros2 launch "$UNI_DIR/launch/run.launch.py" \
     profile:=booster_k1_dry_run \
     localhost_only:=1 \
     avoidance:=off \

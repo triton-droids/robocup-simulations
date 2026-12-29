@@ -42,16 +42,16 @@ the upstream commit, so later changes upstream can be compared with `git diff`.
 
 ## Unified K1 workspace (`booster/scripts/k1_workspace.sh`)
 
-All K1-specific ROS 2 packages (`booster/ros/booster_sdk_client`,
-`booster/ros/booster_platform_adapter`, `booster/ros/booster_k1_vision`),
-RL deploy networks (`booster/booster_deploy`: `K1_walk_rough_v1.onnx`,
-`K1_kick_rolling_v1.onnx`, `K1_getup.onnx`), and K1 helper scripts
-(`booster/scripts/`) live together in this repository and build into a single
-colcon workspace alongside `triton-droids/embedded`'s universal layer:
+This repository is completely self-contained for Booster K1 via two git submodules:
+- `booster/humanoid_universal/` (`triton-droids/humanoid_universal` — 12 cross-platform universal ROS 2 packages)
+- `booster/booster_deploy/` (`triton-droids/booster_deploy` — `K1_walk_rough_v1.onnx`, `K1_kick_rolling_v1.onnx`, `K1_getup.onnx`)
+- `booster/ros/` (plug-and-play K1 packages: `booster_sdk_client`, `booster_platform_adapter`, `booster_k1_vision`)
 
 ```bash
-booster/scripts/k1_workspace.sh build --sequential       # Universal + all 3 Booster/K1 ROS pkgs -> install/booster
-booster/scripts/k1_workspace.sh launch rl_soccer         # Auto-routes platform=booster_k1 (uses booster_k1_vision R3 INT8)
+git clone --recursive -b k1-platform-adapter https://github.com/triton-droids/robocup-simulations.git
+cd robocup-simulations
+booster/scripts/k1_workspace.sh build --sequential           # Universal + all 3 K1 ROS pkgs -> booster/ws/
+booster/scripts/k1_workspace.sh launch rl_soccer             # Auto-routes platform=booster_k1 (uses booster_k1_vision R3 INT8)
 booster/scripts/k1_workspace.sh deploy k1_soccer_bt_kick_v1  # Or k1_soccer_bt_ours_v1 / k1_bhuman_getup
 ```
 

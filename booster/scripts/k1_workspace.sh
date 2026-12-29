@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
-# Unified Booster K1 single-workspace build, ROS 2 launch, and RL deploy helper.
+# Self-contained Booster K1 single-workspace build, ROS 2 launch, and RL deploy helper.
 #
-# Consolidates all K1-specific components (booster/ros/* + booster/booster_deploy)
-# with the cross-platform universal layer from triton-droids/embedded into ONE workspace.
+# Uses the bundled git submodules inside this repository:
+#   - booster/humanoid_universal/  (12 cross-platform universal ROS 2 packages)
+#   - booster/booster_deploy/      (K1 walk_rough_v1, kick_rolling_v1, getup ONNX tasks)
+#   - booster/ros/                 (booster_sdk_client, booster_platform_adapter, booster_k1_vision)
 #
 # Usage:
 #   booster/scripts/k1_workspace.sh build [--sequential] [--dry-run] [-- colcon args...]
@@ -10,33 +12,24 @@
 #   booster/scripts/k1_workspace.sh deploy [task] [--dry-run] [deploy.py args...]
 #
 # Environment:
-#   EMBEDDED_DIR   Path to triton-droids/embedded (auto-detects ../real-port-no-sim or ~/triton/embedded)
+#   UNIVERSAL_DIR  Override path to humanoid_universal (default: booster/humanoid_universal)
+#   K1_WS_DIR      Override colcon workspace root (default: booster/ws)
 #   ROS_DISTRO     ROS 2 distro for sourcing /opt/ros/<distro>/setup.bash (default: jazzy)
 set -euo pipefail
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 BOOSTER_DIR="$(cd -- "$SCRIPT_DIR/.." && pwd)"
-SIM_REPO_DIR="$(cd -- "$BOOSTER_DIR/.." && pwd)"
 BOOSTER_ROS_DIR="$BOOSTER_DIR/ros"
 DEPLOY_DIR="$BOOSTER_DIR/booster_deploy"
+UNIVERSAL_DIR="${UNIVERSAL_DIR:-$BOOSTER_DIR/humanoid_universal}"
+WS_DIR="${K1_WS_DIR:-$BOOSTER_DIR/ws}"
 
-resolve_embedded_dir() {
-  if [[ -n "${EMBEDDED_DIR:-}" && -d "$EMBEDDED_DIR" ]]; then
-    printf '%s\n' "$EMBEDDED_DIR"
-    return
+require_universal() {
+  if [[ ! -f "$UNIVERSAL_DIR/scripts/build_universal.sh" ]]; then
+    echo "ERROR: booster/humanoid_universal submodule not initialized." >&2
+    echo "       Run: git submodule update --init --recursive" >&2
+    exit 2
   fi
-  for cand in \
-    "$SIM_REPO_DIR/../real-port-no-sim" \
-    "$SIM_REPO_DIR/../embedded" \
-    "$HOME/triton/embedded" \
-    "$HOME/Github/real-port-no-sim"; do
-    if [[ -d "$cand/scripts" && -f "$cand/scripts/build_platform.sh" ]]; then
-      (cd "$cand" && pwd)
-      return
-    fi
-  done
-  echo "ERROR: could not find triton-droids/embedded. Set EMBEDDED_DIR=/path/to/embedded." >&2
-  exit 2
 }
 
 usage() {
@@ -45,12 +38,13 @@ Usage: booster/scripts/k1_workspace.sh <build|launch|deploy> [options...]
 
 Commands:
   build [--sequential] [--dry-run] [-- colcon args...]
-      Build embedded universal packages + booster/ros (booster_sdk_client,
-      booster_platform_adapter, booster_k1_vision) into one isolated install/booster workspace.
+      Build booster/humanoid_universal (12 universal pkgs) + booster/ros
+      (booster_sdk_client, booster_platform_adapter, booster_k1_vision)
+      into one self-contained workspace at booster/ws/.
 
   launch [real|dry_run|rl_soccer|base] [--dry-run] [key=value overrides...]
-      Source install/booster and launch via embedded's platform-routed launcher
-      (--platform booster_k1 --mode <mode>). Default mode: rl_soccer.
+      Source booster/ws/install/setup.bash and launch via humanoid_universal's
+      platform-routed launcher (--platform booster_k1 --mode <mode>). Default mode: rl_soccer.
 
   deploy [task] [--dry-run] [deploy.py args...]
       Run a booster_deploy K1 RL policy task. Available merged tasks include:
@@ -71,12 +65,16 @@ shift
 
 case "$CMD" in
   build)
-    EMB="$(resolve_embedded_dir)"
-    BOOSTER_ROS_DIR="$BOOSTER_ROS_DIR" exec "$EMB/scripts/build_platform.sh" booster_k1 "$@"
+    require_universal
+    exec "$UNIVERSAL_DIR/scripts/build_universal.sh" \
+      --extra-ros-dir "$BOOSTER_ROS_DIR" \
+      --extra-pkgs "booster_sdk_client,booster_platform_adapter,booster_k1_vision" \
+      --workspace-dir "$WS_DIR" \
+      "$@"
     ;;
 
   launch)
-    EMB="$(resolve_embedded_dir)"
+    require_universal
     MODE="rl_soccer"
     if [[ $# -gt 0 && "$1" != --* && "$1" != *=* && "$1" != *:=* ]]; then
       MODE="$1"
@@ -92,14 +90,16 @@ case "$CMD" in
       fi
     done
     if [[ "$DRY_RUN" == "true" ]]; then
-      exec python3 "$EMB/scripts/launch_profile.py" --platform booster_k1 --mode "$MODE" --dry-run "${EXTRA[@]}"
+      exec python3 "$UNIVERSAL_DIR/scripts/launch_profile.py" \
+        --platform booster_k1 --mode "$MODE" --dry-run "${EXTRA[@]}"
     fi
     ROS_DIST="${ROS_DISTRO:-jazzy}"
     set +u
     [[ -f "/opt/ros/${ROS_DIST}/setup.bash" ]] && source "/opt/ros/${ROS_DIST}/setup.bash"
-    [[ -f "$EMB/install/booster/setup.bash" ]] && source "$EMB/install/booster/setup.bash"
+    [[ -f "$WS_DIR/install/setup.bash" ]] && source "$WS_DIR/install/setup.bash"
     set -u
-    exec python3 "$EMB/scripts/launch_profile.py" --platform booster_k1 --mode "$MODE" "${EXTRA[@]}"
+    exec python3 "$UNIVERSAL_DIR/scripts/launch_profile.py" \
+      --platform booster_k1 --mode "$MODE" "${EXTRA[@]}"
     ;;
 
   deploy)
@@ -119,7 +119,7 @@ case "$CMD" in
     done
     PY="${K1_DEPLOY_PYTHON:-python3}"
     if [[ ! -f "$DEPLOY_DIR/scripts/deploy.py" ]]; then
-      echo "ERROR: booster/booster_deploy/scripts/deploy.py not found (run: git submodule update --init booster/booster_deploy)" >&2
+      echo "ERROR: booster/booster_deploy/scripts/deploy.py not found (run: git submodule update --init --recursive)" >&2
       exit 2
     fi
     if [[ "$DRY_RUN" == "true" ]]; then
