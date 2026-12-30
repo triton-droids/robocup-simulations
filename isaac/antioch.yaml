@@ -2,7 +2,7 @@ schema_version: 6
 # The id is the immutable identity used by Antioch sessions.
 id: "k1-isaac-40b989e527b040ce8bb00aa0eca219ec"
 name: "k1-isaac"
-scenario_paths: ["src/k1_scene.py", "src/k1_kick.py", "src/k1_camera.py", "src/k1_lidar.py", "src/k1_3v3.py"]
+scenario_paths: ["src/scenarios.py", "src/k1_scene.py", "src/k1_kick.py", "src/k1_camera.py", "src/k1_lidar.py", "src/k1_3v3.py", "src/k1_skills_smoke.py"]
 
 services:
   # The Dockerfile starts FROM an Antioch engine image, which makes this

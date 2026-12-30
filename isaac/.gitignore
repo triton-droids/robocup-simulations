@@ -5,3 +5,5 @@ __pycache__/
 policies/k1_walk.pt
 motions/
 assets/K1/meshes/
+
+!policies/bhuman/*.npz

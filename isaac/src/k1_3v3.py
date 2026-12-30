@@ -14,6 +14,94 @@ Optional ego RGB/depth + lidar raycasters on t0_chaser (priorities
 3/4 integration): artifacts ego_rgb.mp4 / ego_depth.mp4 /
 lidar_clouds.npz + stats, same conventions as k1_camera/k1_lidar.
 
+2026-12-29 17:35 check: support_meet_ball A/B (lateral
+0.10 + along window + scaled bias kept): seed5 63572ff7
+FAILED check (8 kicks < 9) but 1-0, 8k/6p/10f/6 OOB
+(4 sideline)/4 stall, ball 76.1 m, support kicks 2+0,
+goal at t=115 by contact push (no kick near); seed7
+ego+lidar 5f496b5d PASSED 0-0, 11k/5p/12f/10 OOB
+(9 sideline)/3 stall, ball 102.0 m, support 0+0, ego
+max orange 588 px, lidar hit_frac 0.375 max ball hits
+115. Vs lateral-0.10 controls 923f7a1f/e198a3c5: seed5
+OOB 8->6 + goal but volume 11->8k; seed7 OOB 6->10,
+falls 6->12 (t0_goalie 0->5), support still 0. Meet-ball
+as-is NOT adopted: roaming intercept likely pulls support
+into traffic / out of lane. Next single-var: constrained
+meet-ball, intercept only within support_meet_radius_m
+1.2 m of support (default 99 = old meet behavior), same
+seeds/config.
+
+2026-12-29 16:35 check: lateral gate 0.08->0.10 (along
+window + scaled bias kept): seed5 923f7a1f PASSED 0-0,
+11k/5p/9f/8 OOB (7 sideline)/5 stall, ball 87.5 m,
+pass strike err median -6.6 deg struck, support 1+1;
+seed7 ego+lidar e198a3c5 PASSED 0-0, 11k/5p/6f/6 OOB
+(5 sideline)/5 stall, ball 72.7 m, clean pass strike
+err -3.8/-13.7/-8.6 deg (2 contaminated deflections),
+support 1+1, ego max orange 681 px, lidar hit_frac
+0.375 max ball hits 42. Kicks recovered seed5 7->11,
+seed7 ball 51.6->72.7 m, pass direction stays centered,
+but OOB did not fall (8 / 3->6) and support collection
+collapsed vs fe01ed7f: pass disp ~1.0 m vs support_dist
+1.4-1.7 m, ball rolls to sideline. Adopt lateral 0.10
+as candidate; next single-var support_meet_ball
+(default False): non-attacker intercepts predicted ball
+pos when in possession and ball at pass speed
+0.4-2.5 m/s, same seeds/config.
+
+2026-12-29 15:35 check: anisotropic gate A/B (along
+[-0.10,+0.02], |lateral|<0.08, scaled bias kept): seed5
+b0df830a FAILED check (7 kicks < 9) 0-0, 7k/4p/6f/8 OOB/
+6 stall, ball 91.9 m, 0 whiffs, pass strike err median
+-4.0 deg (vs -14.8 control 6542f872), support 0 kicks;
+seed7 ego+lidar fe01ed7f PASSED 0-0, 11k/6p/5f/3 OOB/
+8 stall, ball 51.6 m, 5/11 whiffs, pass strike err
+median -4.4 deg of struck (vs -25.8 control 15f9e606),
+support kicks 1+3, ego max orange 569 px, lidar
+hit_frac 0.375 max ball hits 37. Direction fix is real
+(lateral error was driving pass direction) and falls
+dropped both seeds, but lateral 0.08 costs volume:
+seed5 long lineup waits push ball OOB without a kick
+(OOB t=65/100/113), seed7 whiffs are mostly contested
+ball, not gate geometry. Next single-var: lateral
+0.08 -> 0.10, along window kept, same seeds/config
+(923f7a1f seed5 sensors off, e198a3c5 seed7 ego+lidar).
+
+2026-12-29 14:35 check: aim_bias_scale_power A/B (intermediate
+gate 0.14/0.20, pass0.45, lockout2.5): seed5 6542f872 0-0
+10k/3p/14f/9 OOB ball103.1 m, 0 whiffs, max-speed median
+1.89 m/s; seed7 ego+lidar 15f9e606 0-0 10k/5p/8f/6 OOB
+ball64.8 m, ego max orange 1423 px, lidar hit_frac 0.375
+max ball hits 139. Scaled bias did NOT center pass strike
+err (median -14.8 / -25.8 deg vs controls -22.5 / -1.0 with
+outliers) and kick volume fell 14->10 / 17->10, support
+still 0 kicks. Lineup-vector analysis: almost all kicks
+trigger at the 0.14 gate boundary on entry; strong strikes
+have along-face error -0.09..-0.05 m, whiffs along < -0.10
+(ball_rel x > 0.36) or along > +0.04 (ball too close, weak
+0.5-0.9 m/s). Lateral error drives direction: passes at
+lateral +0.12 m strike -15..-29 deg, shots at lateral
+-0.11 m strike +6..+9 deg. Added anisotropic gate params
+(lineup_along_lo/hi_m, lineup_lateral_gate_m; wide defaults
+= old behavior, stall relax expands all bounds) to require
+along in [-0.10, +0.02] and |lateral| < 0.08 in the A/B vs
+6542f872/15f9e606 same seeds, scaled bias kept.
+
+2026-12-29 13:35 check: intermediate gate (0.14/0.20) + pass0.45:
+seed5 42035aa5 0-1 14k/7p/9f/6 OOB ball88.7 m; seed7 ego+lidar
+a69cec28 0-0 17k/9p/12f/7 OOB ball78.0 m, ego max orange 607 px,
+lidar hit_frac 0.375 max ball hits 69. Volume recovered vs tight
+gate (8-9k) but ~1/3 of kicks whiff/weak (max_speed median
+0.88 m/s both; whiffs cluster at lineup_err 0.11-0.15 gate
+boundary). Signed strike err is power-dependent across recent
+runs: median -15.7 deg at pass power 0.45, -9.5 at 0.6, -5.3 at
+shot 0.85 (aim_bias 21 fixed) -- actual bias ~21*power, i.e.
+scaling the action down also scales the leftward bias down.
+Added aim_bias_scale_power (default False = old behavior):
+effective bias = aim_bias_deg * kick_power. Plus lineup vector
+(along/lateral in face frame), ball-in-robot-frame, support
+distance instrumentation. A/B vs 42035aa5/a69cec28 same seeds.
+
 2026-12-29 10:35 check: lockout A/B seed5 softer power:
 lockout1.0 8e172fe0 0-0 19k/4p/13f/7 OOB, 9/19 contaminated,
 strike-err median 28.6 deg; lockout2.5 fcb7ebff 0-0 14k/3p/
@@ -253,6 +341,19 @@ class Player:
         self.last_fall_t = -1e9
         self.pos = np.array(home[:2], dtype=float)
         self.yaw, self.gz = home[2], -1.0
+        # B-Human get-up / BKick dribble skills (k1_skills.py), off
+        # unless use_getup/use_dribble; skill None = walk/gated kick.
+        self.skill = None            # None | "getup" | "ball"
+        self.ball_skill = None       # "dribble" | "kick" (BKick)
+        self.ball_want, self.ball_kind = 0.0, "shot"
+        self.ball_since, self.bkick_at = 0.0, None
+        self.blend_left, self.blend_in = 0, True
+        self.getup = None
+        self.ball_skills = None
+        self.getup_attempts = self.getup_success = 0
+        self.getup_time_total = 0.0
+        self.dribble_touches = self.bkicks = 0
+        self._gains_key = None
 
     @property
     def busy(self):
@@ -277,6 +378,70 @@ class Player:
         if not self.busy:
             self.phase, self.phase_steps, self.resteps = "settle", 40, 0
 
+    # --- skill switching (get-up / BKick dribble) ---
+    def _feet(self):
+        lp = self.art.data.body_pos_w[0, self.feet_i[0]].cpu().numpy()
+        rp = self.art.data.body_pos_w[0, self.feet_i[1]].cpu().numpy()
+        return lp, rp
+
+    def start_getup(self):
+        from k1_skills import SlowGetUp
+        if self.getup is None:
+            self.getup = SlowGetUp(net=self.shared.get("getup_net"))
+        self.getup.reset()
+        self.skill, self.phase, self.clip_t = "getup", "walk", 0
+        self.getup_attempts += 1
+
+    def start_ball(self, skill, time_s):
+        from k1_skills import BallSkills, BLEND_S
+        if self.ball_skills is None:
+            self.ball_skills = BallSkills(nets=self.shared.get("bkick_nets"))
+        q = self.art.data.joint_pos[0, self.idx].cpu().numpy()
+        lp, rp = self._feet()
+        self.ball_skills.start(q, float(lp[2]), float(rp[2]))
+        self.skill, self.ball_skill = "ball", skill
+        self.ball_since, self.bkick_at = time_s, None
+        self.blend_left = round(BLEND_S / 0.02)
+        self.blend_in = True
+
+    def stop_ball(self):
+        from k1_skills import BLEND_S
+        if self.skill == "ball":
+            self.blend_left = round(BLEND_S / 0.02)
+            self.blend_in = False
+            self.skill = None  # blend-out handled in step_policy
+
+    def _write_gains(self, kp, kd):
+        """Switch implicit-actuator PD gains (B-Human vs Booster).
+        Cached; logs once if the Isaac Lab build lacks the API."""
+        import numpy as np
+        import torch
+        key = (tuple(np.round(kp, 2)), tuple(np.round(kd, 2)))
+        if key == self._gains_key:
+            return
+        self._gains_key = key
+        n = self.art.data.joint_pos.shape[1]
+        kp_full = torch.zeros(1, n, dtype=torch.float32, device="cuda")
+        kd_full = torch.zeros(1, n, dtype=torch.float32, device="cuda")
+        kp_full[0, self.idx] = torch.from_numpy(
+            np.asarray(kp, np.float32)).cuda()
+        kd_full[0, self.idx] = torch.from_numpy(
+            np.asarray(kd, np.float32)).cuda()
+        try:
+            self.art.write_joint_stiffness_to_sim(kp_full)
+            self.art.write_joint_damping_to_sim(kd_full)
+            if not self.shared.get("_gains_logged"):
+                self.shared["_gains_logged"] = True
+                got = self.art.data.joint_stiffness[0, self.idx] \
+                    .cpu().numpy()
+                print("gain switch ok, stiffness readback legs:",
+                      np.round(got[10:16], 1).tolist(), flush=True)
+        except Exception as e:
+            if not self.shared.get("_gains_logged"):
+                self.shared["_gains_logged"] = True
+                print("GAIN SWITCH UNAVAILABLE", type(e).__name__, e,
+                      flush=True)
+
     def _stance_err(self):
         import numpy as np
         lp = self.art.data.body_pos_w[0, self.feet_i[0]].cpu().numpy()
@@ -285,7 +450,7 @@ class Player:
                    + math.sin(self.yaw) * (lp[1] - rp[1]))
         return dx - self.shared["clip_dx"]
 
-    def step_policy(self, command, ball_pos):
+    def step_policy(self, command, ball_pos, ball_vel=None):
         """One 50 Hz policy step; sets joint position targets."""
         import numpy as np
         import torch
@@ -294,8 +459,22 @@ class Player:
                                  ARM_FIX_JOINT, ARM_FIX_OFFSET, CLIP)
         from k1_kick import _qmul, _qinv, _yaw_quat, _mat_cols, FUTURE, AIM_REF
         sh = self.shared
-        # Fall damping (MuJoCo policy_multi placeholder recovery).
-        if self.gz > -0.85:
+        # Fall damping (MuJoCo policy_multi placeholder recovery);
+        # get-up / ball skills own the robot while active.
+        if self.skill == "getup":
+            lp, rp = self._feet()
+            target, kp, kd = self.getup.step(
+                self.gravity,
+                self.art.data.root_ang_vel_b[0].cpu().numpy(),
+                self.art.data.joint_pos[0, self.idx].cpu().numpy(),
+                self.art.data.joint_vel[0, self.idx].cpu().numpy(),
+                float(self.trunk[2]), 0.5 * (lp[:2] + rp[:2]),
+                self.trunk[:2])
+            self.filtered = target.copy()
+            self._write_gains(kp, kd)
+            self._write_target()
+            return
+        if self.gz > -0.85 and self.skill != "ball":
             self.phase, self.clip_t = "walk", 0
             self.last_action *= 0.8
             self.filtered += 0.2 * (DEFAULT_POS - self.filtered)
@@ -383,6 +562,36 @@ class Player:
         scale[POLICY_TO_MJ] = ACTION_SCALE
         self.filtered += ACTION_FILTER * (
             DEFAULT_POS + action_mj * scale - self.filtered)
+        if self.skill == "ball" or self.blend_left > 0:
+            # BKick dribble/kick with Clayton's 0.2 s target/gain blend
+            # against the walk controller (skill_chain.py).
+            from k1_contract import KP as BOOST_KP, KD as BOOST_KD
+            lp, rp = self._feet()
+            feet_mid = 0.5 * (lp[:2] + rp[:2])
+            c, s_ = math.cos(-self.yaw), math.sin(-self.yaw)
+            rel = np.asarray(ball_pos[:2], float) - feet_mid
+            ball_r = np.array([c * rel[0] - s_ * rel[1],
+                               s_ * rel[0] + c * rel[1]], np.float32)
+            vel = np.zeros(2) if ball_vel is None else ball_vel[:2]
+            vel_r = np.array([c * vel[0] - s_ * vel[1],
+                              s_ * vel[0] + c * vel[1]], np.float32)
+            btarget, bkp, bkd = self.ball_skills.step(
+                self.ball_skill or "dribble", self.gravity, ang_vel,
+                q, qd, ball_r, vel_r, wrap(self.ball_want - self.yaw))
+            if self.blend_left > 0:
+                total = max(1, round(0.20 / 0.02))
+                a = 1.0 - self.blend_left / (total + 1)
+                if not self.blend_in:
+                    a = 1.0 - a
+                self.blend_left -= 1
+            else:
+                a = 1.0
+            self.filtered = (a * btarget
+                             + (1 - a) * self.filtered).astype(np.float32)
+            self._write_gains(a * bkp + (1 - a) * BOOST_KP,
+                              a * bkd + (1 - a) * BOOST_KD)
+            if self.blend_left == 0 and not self.blend_in:
+                self._write_gains(BOOST_KP, BOOST_KD)
         self._write_target()
 
     def _write_target(self):
@@ -411,6 +620,9 @@ class Player:
             print("joint reset unavailable", self.name, type(e).__name__, e,
                   flush=True)
         self.history, self.phase, self.clip_t = None, "walk", 0
+        self.skill, self.ball_skill, self.blend_left = None, None, 0
+        from k1_contract import KP as _KP, KD as _KD
+        self._write_gains(_KP, _KD)
         self.last_action = np.zeros(20, dtype=np.float32)
         self.filtered = DEFAULT_POS.copy()
         self.fallen_since, self.upright_steps = None, 0
@@ -465,7 +677,19 @@ def k1_3v3(run: antioch.ScenarioRun,
            pass_power: float = antioch.param(0.7, ge=0.3, le=1.0),
            lineup_gate_m: float = antioch.param(0.18, ge=0.05, le=0.4),
            heading_gate_rad: float = antioch.param(0.28, ge=0.05,
-                                                   le=0.6)) -> None:
+                                                   le=0.6),
+           aim_bias_scale_power: bool = antioch.param(False),
+           lineup_along_lo_m: float = antioch.param(-1.0, ge=-1.0,
+                                                    le=0.0),
+           lineup_along_hi_m: float = antioch.param(1.0, ge=0.0,
+                                                    le=1.0),
+           lineup_lateral_gate_m: float = antioch.param(1.0, ge=0.03,
+                                                        le=1.0),
+           support_meet_ball: bool = antioch.param(False),
+           support_meet_radius_m: float = antioch.param(99.0, ge=0.3,
+                                                        le=99.0),
+           use_getup: bool = antioch.param(False),
+           use_dribble: bool = antioch.param(False)) -> None:
     """6 K1s, scripted 3v3, referee/metrics parity with MuJoCo sim3v3."""
     import json
     import numpy as np
@@ -503,6 +727,7 @@ def k1_3v3(run: antioch.ScenarioRun,
     weights = torch.load(os.path.join(ROOT, "policies/k1_kick_aim.pt"),
                          map_location="cpu", weights_only=False)
     shared = {
+        "use_getup": bool(use_getup), "use_dribble": bool(use_dribble),
         "clip": clip, "clip_root": clip_root,
         "clip_frames": int(clip["joint_pos"].shape[0]),
         "clip_dx": clip_dx, "handoff_frame": int(handoff_frame),
@@ -511,8 +736,20 @@ def k1_3v3(run: antioch.ScenarioRun,
         "kick_w": {k: v.float().cuda()
                    for k, v in weights["actor_state_dict"].items()},
     }
+    if use_getup:
+        from k1_skills import MlpNumpy
+        shared["getup_net"] = MlpNumpy.from_npz(os.path.join(
+            ROOT, "policies/bhuman/K1_getup_weights.npz"))
+    if use_dribble:
+        from k1_skills import MlpNumpy
+        shared["bkick_nets"] = {
+            "dribble": MlpNumpy.from_checkpoint(os.path.join(
+                ROOT, "policies/k1_bkick_dribble_v0.pt")),
+            "kick": MlpNumpy.from_checkpoint(os.path.join(
+                ROOT, "policies/k1_bkick_plus_v1.pt"))}
     print(f"clip strike={strike} offset={offset.tolist()} dx={clip_dx:.3f} "
-          f"handoff={handoff_frame} aim_bias={aim_bias_deg}", flush=True)
+          f"handoff={handoff_frame} aim_bias={aim_bias_deg} "
+          f"use_getup={use_getup} use_dribble={use_dribble}", flush=True)
     players = []
     for (name, x, y, yaw), art in zip(homes, arts):
         team = int(name[1])
@@ -582,10 +819,17 @@ def k1_3v3(run: antioch.ScenarioRun,
             if abs(ball_pos[1]) > FIELD_Y - 0.7:
                 target_point = np.array([ball_pos[0] + attack * 1.5, 0.0])
             # Desired ball direction vs robot heading: Isaac kick sends
-            # the ball ~aim_bias_deg left of heading at aim 0 (batch5).
+            # the ball ~aim_bias_deg left of heading at aim 0 (batch5,
+            # full power). At reduced kick_power the measured bias
+            # shrinks ~proportionally (13:35 check), so optionally
+            # scale the compensation by the power this kick will use.
+            kick_power = pass_power if (passing or goalie_clear) \
+                else shot_power
+            eff_bias_deg = aim_bias_deg * kick_power \
+                if aim_bias_scale_power else aim_bias_deg
             want = math.atan2(target_point[1] - ball_pos[1],
                               target_point[0] - ball_pos[0])
-            face = want - math.radians(aim_bias_deg)
+            face = want - math.radians(eff_bias_deg)
             c, s = math.cos(face), math.sin(face)
             lineup = ball_pos[:2] - np.array(
                 [c * offset[0] - s * offset[1],
@@ -597,24 +841,97 @@ def k1_3v3(run: antioch.ScenarioRun,
             may_kick = possession == p.team or (
                 opp_dist > 0.8
                 and np.linalg.norm(p.pos - ball_pos[:2]) < opp_dist - 0.25)
+            if use_dribble and not goalie_clear:
+                # BKick dribble/kick replaces the gated aim-kick
+                # approach for the attacker (Clayton skill_chain):
+                # walk to 1.25 m, dribble toward the target point,
+                # BKick when in range; exit on lost/kicked ball.
+                ball_dist = float(np.linalg.norm(p.pos - ball_pos[:2]))
+                ball_speed = float(np.linalg.norm(ball_vel[:2]))
+                p.ball_want = want
+                p.ball_kind = "pass" if passing else "shot"
+                if p.skill == "ball":
+                    dribble_t = time_s - p.ball_since
+                    if ball_dist > 1.9 or dribble_t > 8.0:
+                        p.stop_ball()
+                        events.append({"t": round(time_s, 2),
+                                       "event": "dribble_lost",
+                                       "robot": p.name})
+                    elif p.ball_skill == "dribble":
+                        in_range = (float(np.linalg.norm(
+                            target_point - ball_pos[:2])) < 1.3
+                            if passing else dist_goal < 2.3)
+                        if ((in_range or dribble_t > 5.0)
+                                and time_s >= kick_lock_until
+                                and ball_speed < 1.5):
+                            p.ball_skill = "kick"
+                            p.bkick_at = time_s
+                            p.bkicks += 1
+                            p.kicks += 1
+                            if passing:
+                                p.passes += 1
+                            else:
+                                possession = 1 - p.team
+                            kick_lock_until = time_s + kick_lockout_s
+                            last_kick_t, stall_logged = time_s, False
+                            for pk in pending_kicks:
+                                pk["contaminated"] = True
+                            pending_kicks.append({
+                                "t": round(time_s, 2), "robot": p.name,
+                                "kind": "bkick_" + p.ball_kind,
+                                "power": 1.0,
+                                "ball": [round(float(v), 3)
+                                         for v in ball_pos[:2]],
+                                "want_deg": round(math.degrees(want), 1),
+                                "contaminated": False, "max_speed": 0.0,
+                                "strike_deg": None, "due": time_s + 2.8})
+                            events.append({"t": round(time_s, 2),
+                                           "event": "bkick",
+                                           "robot": p.name,
+                                           "kind": p.ball_kind})
+                    elif (p.bkick_at is not None
+                          and ball_speed > 1.5
+                          and time_s - p.bkick_at > 0.4):
+                        p.stop_ball()
+                    elif (p.bkick_at is not None
+                          and time_s - p.bkick_at > 2.5):
+                        p.stop_ball()
+                elif (may_kick and ball_dist < 1.25 and ball_speed < 1.5
+                        and not p.busy):
+                    p.start_ball("dribble", time_s)
+                    events.append({"t": round(time_s, 2),
+                                   "event": "dribble_start",
+                                   "robot": p.name})
+                if p.skill == "ball":
+                    return goto(p, target_point, want, 0.65, avoid)
             relax = float(np.clip((time_s - last_kick_t - 12.0) / 18.0,
                                   0.0, 1.0))
             if relax > 0.0 and not stall_logged:
                 stall_logged = True
                 events.append({"t": round(time_s, 2), "event": "stall_relax",
                                "robot": p.name})
+            # Anisotropic gate (14:35 check): strong strikes need
+            # along-face error in a narrow window and small lateral
+            # error; wide defaults reproduce the isotropic gate.
+            # Stall relax expands every bound so play cannot deadlock.
+            vec_along = float(np.dot(p.pos - lineup, [c, s]))
+            vec_lateral = float(np.dot(p.pos - lineup, [-s, c]))
             if (may_kick and time_s >= kick_lock_until and not p.busy
                     and np.linalg.norm(p.pos - lineup)
                     < lineup_gate_m + 0.27 * relax
+                    and lineup_along_lo_m - 0.27 * relax
+                    <= vec_along
+                    <= lineup_along_hi_m + 0.27 * relax
+                    and abs(vec_lateral)
+                    < lineup_lateral_gate_m + 0.27 * relax
                     and abs(wrap(face - p.yaw))
                     < heading_gate_rad + 0.22 * relax
                     and np.linalg.norm(ball_vel[:2]) < 1.0):
                 p.aim_rad = float(np.clip(wrap(want - p.yaw)
-                                          - math.radians(aim_bias_deg),
+                                          - math.radians(eff_bias_deg),
                                           -math.radians(15),
                                           math.radians(15)))
-                p.kick_power = pass_power if (passing or goalie_clear) \
-                    else shot_power
+                p.kick_power = kick_power
                 for pk in pending_kicks:
                     pk["contaminated"] = True
                 pending_kicks.append({
@@ -635,6 +952,21 @@ def k1_3v3(run: antioch.ScenarioRun,
                     "aim_deg": round(math.degrees(p.aim_rad), 1),
                     "ball_speed_req": round(float(
                         np.linalg.norm(ball_vel[:2])), 3),
+                    "eff_bias_deg": round(float(eff_bias_deg), 1),
+                    # Lineup error vector in face frame (along, lateral)
+                    # and ball position in robot frame: which direction
+                    # of lineup error whiffs (13:35 check).
+                    "lineup_vec_face": [round(float(v), 3) for v in (
+                        np.dot(p.pos - lineup, [c, s]),
+                        np.dot(p.pos - lineup, [-s, c]))],
+                    "ball_rel_robot": [round(float(v), 3) for v in (
+                        np.dot(ball_pos[:2] - p.pos,
+                               [math.cos(p.yaw), math.sin(p.yaw)]),
+                        np.dot(ball_pos[:2] - p.pos,
+                               [-math.sin(p.yaw), math.cos(p.yaw)]))],
+                    "support_dist_m": round(float(np.linalg.norm(
+                        support[0].pos - ball_pos[:2])), 3)
+                    if support else None,
                     "relax": round(float(relax), 2),
                     "contaminated": False,
                     "max_speed": 0.0, "strike_deg": None,
@@ -671,6 +1003,29 @@ def k1_3v3(run: antioch.ScenarioRun,
                         [] if relax > 0.0 and dist_lineup < 1.0 else avoid,
                         forward_only=True)
         if p.role != "goalie":
+            # Support meet-ball (16:35 check): passes now strike
+            # toward support (median -7..-9 deg) but disp ~1.0 m
+            # vs support_dist 1.4-1.7 m, so the ball rolls past/
+            # short and out the sideline while support holds its
+            # static home. When our team has possession and the
+            # ball is rolling at pass speed, intercept its
+            # predicted position instead; becoming closest flips
+            # this robot to attacker, which collects the pass.
+            ball_speed = float(np.linalg.norm(ball_vel[:2]))
+            if (support_meet_ball and possession == p.team
+                    and 0.4 < ball_speed < 2.5):
+                intercept = ball_pos[:2] + ball_vel[:2] * 0.6
+                # Constrained meet-ball (17:35 check): only leave
+                # home for a nearby intercept; roaming to far
+                # balls regressed seed7 OOB/falls. Radius 99
+                # reproduces the original meet-ball behavior.
+                if (abs(intercept[0]) < FIELD_X - 0.3
+                        and abs(intercept[1]) < FIELD_Y - 0.3
+                        and np.linalg.norm(intercept - p.pos)
+                        <= support_meet_radius_m):
+                    face = math.atan2(ball_pos[1] - p.pos[1],
+                                      ball_pos[0] - p.pos[0])
+                    return goto(p, intercept, face, 0.8, avoid)
             if strat["contain"] and possession != p.team:
                 opp_support = [r for r in players
                                if r.team != p.team and r.role == "support"]
@@ -719,8 +1074,35 @@ def k1_3v3(run: antioch.ScenarioRun,
             reset_kickoff()
             continue
         for p in players:
+            if p.skill == "getup":
+                # B-Human slow get-up owns the robot until done/help.
+                p.step_policy((0.0, 0.0, 0.0), ball_pos, ball_vel)
+                if p.getup.state == "done":
+                    p.getup_success += 1
+                    p.getup_time_total += p.getup.time
+                    events.append({"t": round(time_s, 2),
+                                   "event": "getup_done",
+                                   "robot": p.name,
+                                   "tries": p.getup.tries,
+                                   "time_s": round(p.getup.time, 2)})
+                    p.skill = None
+                    p.history = None
+                    p.fallen_since, p.upright_steps = None, 0
+                    from k1_contract import KP as _KP, KD as _KD
+                    p._write_gains(_KP, _KD)
+                elif p.getup.state == "help" or p.getup.time > 25.0:
+                    events.append({"t": round(time_s, 2),
+                                   "event": "getup_help",
+                                   "robot": p.name,
+                                   "gave_up": list(p.getup.gave_up)})
+                    p.reset_home()
+                    events.append({"t": round(time_s, 2), "event": "reset",
+                                   "robot": p.name})
+                continue
             if p.gz > -0.5:
                 p.upright_steps = 0
+                if p.skill == "ball":
+                    p.stop_ball()
                 if p.fallen_since is None:
                     p.fallen_since = time_s
                     if time_s - p.last_fall_t > 1.0:
@@ -728,11 +1110,18 @@ def k1_3v3(run: antioch.ScenarioRun,
                         p.falls += 1
                         events.append({"t": round(time_s, 2),
                                        "event": "fall", "robot": p.name})
-                elif time_s - p.fallen_since > 3.0:
+                elif use_getup and time_s - p.fallen_since > 0.5:
+                    p.start_getup()
+                    events.append({"t": round(time_s, 2),
+                                   "event": "getup_start",
+                                   "robot": p.name})
+                    p.step_policy((0.0, 0.0, 0.0), ball_pos, ball_vel)
+                    continue
+                elif not use_getup and time_s - p.fallen_since > 3.0:
                     p.reset_home()
                     events.append({"t": round(time_s, 2), "event": "reset",
                                    "robot": p.name})
-                p.step_policy((0.0, 0.0, 0.0), ball_pos)
+                p.step_policy((0.0, 0.0, 0.0), ball_pos, ball_vel)
             else:
                 if p.gz < -0.85:
                     p.upright_steps += 1
@@ -742,7 +1131,7 @@ def k1_3v3(run: antioch.ScenarioRun,
                     p.upright_steps = 0
                 cmd = (0.0, 0.0, 0.0) if time_s < 2.0 else \
                     strategy_command(p, ball_pos, ball_vel)
-                p.step_policy(cmd, ball_pos)
+                p.step_policy(cmd, ball_pos, ball_vel)
         _tim["policy"] += _time.time() - _t0
         _t0 = _time.time()
         scene.write_data_to_sim()
@@ -773,6 +1162,14 @@ def k1_3v3(run: antioch.ScenarioRun,
                            "ball": [round(float(v), 2) for v in bp[:2]]})
             reset_kickoff()
         bv_now = ball.data.root_lin_vel_w[0].cpu().numpy()
+        for p in players:
+            if (p.skill == "ball" and p.ball_skill == "dribble"
+                    and float(np.linalg.norm(
+                        bv_now[:2] - ball_vel[:2])) > 0.35
+                    and float(np.linalg.norm(p.pos - bp[:2])) < 0.7
+                    and time_s - getattr(p, "_touch_t", -9) > 0.25):
+                p._touch_t = time_s
+                p.dribble_touches += 1
         spd_now = float(np.linalg.norm(bv_now[:2]))
         for pk in pending_kicks:
             # Strike = first fast ball motion (the actual contact);
@@ -881,8 +1278,14 @@ def k1_3v3(run: antioch.ScenarioRun,
         "duration_s": duration, "per_team": 3,
         "strategies": list(strategies), "score": score,
         "ball_travel_m": round(ball_travel, 2),
+        "use_getup": bool(use_getup), "use_dribble": bool(use_dribble),
         "robots": {p.name: {"kicks": p.kicks, "passes": p.passes,
-                            "falls": p.falls, "resets": p.resets}
+                            "falls": p.falls, "resets": p.resets,
+                            "getup_attempts": p.getup_attempts,
+                            "getup_success": p.getup_success,
+                            "getup_time_s": round(p.getup_time_total, 1),
+                            "dribble_touches": p.dribble_touches,
+                            "bkicks": p.bkicks}
                    for p in players},
         "events_total": len(events), "events": events[:300],
         "handoff_frame": int(handoff_frame),
@@ -893,6 +1296,12 @@ def k1_3v3(run: antioch.ScenarioRun,
         "shot_power": float(shot_power), "pass_power": float(pass_power),
         "lineup_gate_m": float(lineup_gate_m),
         "heading_gate_rad": float(heading_gate_rad),
+        "aim_bias_scale_power": bool(aim_bias_scale_power),
+        "lineup_along_lo_m": float(lineup_along_lo_m),
+        "lineup_along_hi_m": float(lineup_along_hi_m),
+        "lineup_lateral_gate_m": float(lineup_lateral_gate_m),
+        "support_meet_ball": bool(support_meet_ball),
+        "support_meet_radius_m": float(support_meet_radius_m),
         "kick_outcomes": kick_outcomes,
     }
     _errs = [abs(k["err_deg"]) for k in kick_outcomes if "err_deg" in k]

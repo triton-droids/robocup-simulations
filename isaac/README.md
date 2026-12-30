@@ -15,7 +15,8 @@ locomotion and kick policies below.
 | Layer | Now | Later |
 |---|---|---|
 | Locomotion | Booster `k1_walk.pt` (TorchScript, loads directly) | fine-tuned walk |
-| Kicking | gated aim kick `k1_kick_aim.pt` (Yanhao's PR #10 checkpoint, aim ±15°), early handoff back to the walk policy at clip frame 68 | size-3/4 retrain |
+| Kicking | gated aim kick `k1_kick_aim.pt` (Yanhao's PR #10 checkpoint, aim ±15°), early handoff back to the walk policy at clip frame 68; optional BKick dribble/kick (`use_dribble`) | size-3/4 retrain |
+| Recovery | optional B-Human slow get-up (`use_getup`): fallen robots get up instead of resetting | fast get-up / real-robot validation |
 | Perception | privileged simulator state for strategy; ego camera + LiDAR recorded as artifacts | ball detection / localization from ego RGB/depth + LiDAR |
 | Strategy | role state machines (chaser / support / goalie) calling drop-in skills, ported from `booster/sim3v3` | learned / tuned plays |
 | Referee | goal + out-of-bounds detection, kickoff resets, same metrics JSON as MuJoCo | GameController client |
@@ -34,6 +35,14 @@ Strategies (per team): `aggressive`, `balanced`, `defensive`,
   kick, recover) used for kick-table parity checks.
 - `src/k1_camera.py` — egocentric camera scenario (head RealSense link).
 - `src/k1_lidar.py` — LiDAR raycaster scenario.
+- `src/k1_skills.py` — B-Human slow get-up sequencer + BKick
+  dribble/kick controllers (see provenance below), pure numpy over
+  measured state, returning (target, kp, kd) in MJCF order.
+- `src/k1_skills_smoke.py` — single-robot get-up smoke (4 orientations
+  × seeds: lie down, get up, walk) and dribble smoke (walk to ball,
+  dribble, BKick).
+- `compose_sidebyside.py` — field | ego RGB | ego depth | LiDAR
+  top-down composite video from a match's artifacts.
 - `src/k1_contract.py` — joint order, default pose, KP/KD/effort limits
   the walk policy was trained with (single source; do not drift).
 - `antioch.yaml` / `Dockerfile` — Antioch project (`isaac-lab-3.0`
@@ -59,7 +68,13 @@ antioch scenario run k1_3v3 --timeout 45m \
   --set strategy_a=passing --set strategy_b=pressing \
   --set ego=true --set lidar=true --detach
 
+# Get-up + dribble in the match (each alone, or both)
+antioch scenario run k1_3v3 --timeout 45m --set duration=180 \
+  --set seed=5 --set use_getup=true --set use_dribble=true --detach
+
 # Single-robot checks
+antioch scenario run k1_getup_smoke --timeout 30m
+antioch scenario run k1_dribble_smoke --timeout 30m
 antioch scenario run k1_walk --set vx=0.5 --set seconds=20
 antioch scenario run k1_kick --set aim_deg=0 --set ball_radius=0.095
 antioch scenario run k1_ego_camera
@@ -73,12 +88,45 @@ route for now.
 Useful `k1_3v3` parameters: `duration`, `seed`, `strategy_a/b`,
 `ego`, `lidar`, `handoff_frame` (default 68), `aim_bias_deg`
 (default 21, see below), `kick_lockout_s`, `shot_power` / `pass_power`,
-`lineup_gate_m` / `heading_gate_rad`, `goalie_clear_r`.
+`lineup_gate_m` / `heading_gate_rad`, `goalie_clear_r`,
+`use_getup` / `use_dribble` (default off = reset + gated aim kick).
 
 Artifacts per match: `isaac3v3.mp4` (field view), `isaac3v3.json`
 (score, per-robot kicks/passes/falls, event log, per-kick strike
 instrumentation), and with sensors on: `ego_rgb.mp4`, `ego_depth.mp4`,
 `lidar_clouds.npz`.
+
+## Get-up and dribble skills (2026-12-29)
+
+Two teammate skills integrated behind flags, each alone and together:
+
+- **Get-up** (`use_getup`): B-Human's RoboCup 2026 slow get-up network
+  with Yanhao's sequencer from `k1-getup` (prepare pose → slow net,
+  limp 2 s between tries, 3 tries then reset; the fast net is excluded
+  because it pushes off the head). B-Human PD gains during get-up
+  (ankle pitch at 50% stiffness), Booster gains restored after.
+  Weights converted ONNX → `policies/bhuman/K1_getup_weights.npz`
+  (plain ELU MLP; no onnxruntime in the Isaac container). Original
+  ONNX, `License.md`, and `UPSTREAM.txt` are in `policies/bhuman/` —
+  B-Human's BSD-style license with acknowledgment; declare it in the
+  TDP. Smoke (Antioch, 4 orientations × 3 seeds): **12/12 up in one
+  try (4.5–5.0 s) and walked 0.5 m/s for 3 s**.
+- **Dribble/kick** (`use_dribble`): `k1_bkick_dribble_v0.pt` (Yanhao)
+  and `k1_bkick_plus_v1.pt` (Gustavo) chained per Clayton's
+  `skill_chain.py` on `k1-walk-dribble-kick`: walk to 1.25 m of the
+  ball, dribble toward the pass/shot target, BKick when in range,
+  0.2 s target/gain blending at walk↔ball-skill switches, gait phase
+  seeded from the airborne leg. 59-in/13-out, 12 leg joints + gait
+  frequency, B-Human gains. Trained on a size-4 ball; the match uses
+  size-3, so transfer is part of what the A/B measures. Smoke
+  (3 seeds, size-3): **3/3 dribbled >2 m with the ball ~0.5 m away,
+  no falls, BKick 5.8–6.3 m/s within ~4° of target**.
+
+Match metrics gain `getup_attempts/success/time`, `dribble_touches`,
+and `bkicks` per robot, plus `getup_start/done/help`, `dribble_start`,
+and `bkick` events. A/B matrix (baseline / +getup / +dribble / +both,
+seeds 5 and 7, ego+LiDAR on seed 7) is the adoption test; results
+land in the experiment ledger, not here, until they settle.
 
 ## Sensors
 
@@ -117,8 +165,9 @@ ball travel per 180 s, ~12 out-of-bounds per 600 s.
 
 - Strategy still reads privileged state; ego/LiDAR are recorded, not
   yet in the loop. Next step is ball detection from ego RGB/depth.
-- No trained get-up policy yet: fallen robots reset to home (counted
-  in metrics). Yanhao's `k1-getup` is the real fix.
+- Get-up is B-Human's network via Yanhao's sequencer, validated in
+  Isaac smoke (12/12) and MuJoCo (385/400), not yet on the real robot.
+  With `use_getup` off, fallen robots still reset to home.
 - Aim kick is limited to the trained ±15° and was trained on a size-1
   ball; size-3/4 retrain is future work.
 - Physics is the bottleneck: `physics_dt=0.002`, ~8.5× slower than
@@ -133,4 +182,5 @@ ball travel per 180 s, ~12 out-of-bounds per 600 s.
 2. Ball detection from ego RGB/depth replacing privileged ball state
    for `t0_chaser`, then all robots.
 3. LiDAR targets for posts/robots; localization from LiDAR + field lines.
-4. Get-up skill integration; GameController referee.
+4. Adopt get-up/dribble defaults from the A/B matrix; GameController
+   referee.
