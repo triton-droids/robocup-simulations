@@ -695,7 +695,9 @@ def k1_3v3(run: antioch.ScenarioRun,
            bkick_range_m: float = antioch.param(20.0, ge=2.0,
                                                 le=30.0),
            bkick_shot_heading_max_deg: float = antioch.param(
-               180.0, ge=5.0, le=180.0)) -> None:
+               180.0, ge=5.0, le=180.0),
+           bkick_timeout_s: float = antioch.param(
+               5.0, ge=1.0, le=7.9)) -> None:
     """6 K1s, scripted 3v3, referee/metrics parity with MuJoCo sim3v3."""
     import json
     import numpy as np
@@ -880,7 +882,16 @@ def k1_3v3(run: antioch.ScenarioRun,
                             passing or dribble_t > 7.5 or
                             abs(wrap(want - p.yaw)) <= math.radians(
                                 bkick_shot_heading_max_deg))
-                        if ((in_range or dribble_t > 5.0)
+                        # Timeout-kick policy (01:35 check):
+                        # most bkicks fire on this timeout, not
+                        # in-range (both360 shot dist_goal median
+                        # 3.17 m vs 2.3 in-range), and gate40
+                        # heading gate was rejected (OOB 24->23,
+                        # goals 6->3, falls 26->34). Extending
+                        # the window lets the dribble carry closer
+                        # before the forced kick. Default 5.0 =
+                        # old behavior; dribble-lost at 8 s.
+                        if ((in_range or dribble_t > bkick_timeout_s)
                                 and shot_heading_ok
                                 and time_s >= kick_lock_until
                                 and ball_speed < 1.5):
@@ -1325,6 +1336,7 @@ def k1_3v3(run: antioch.ScenarioRun,
         "bkick_range_m": float(bkick_range_m),
         "bkick_shot_heading_max_deg": float(
             bkick_shot_heading_max_deg),
+        "bkick_timeout_s": float(bkick_timeout_s),
         "robots": {p.name: {"kicks": p.kicks, "passes": p.passes,
                             "falls": p.falls, "resets": p.resets,
                             "getup_attempts": p.getup_attempts,
