@@ -395,7 +395,9 @@ class Player:
     def start_ball(self, skill, time_s):
         from k1_skills import BallSkills, BLEND_S
         if self.ball_skills is None:
-            self.ball_skills = BallSkills(nets=self.shared.get("bkick_nets"))
+            self.ball_skills = BallSkills(
+                nets=self.shared.get("bkick_nets"),
+                kick_range_m=self.shared.get("bkick_range_m", 20.0))
         q = self.art.data.joint_pos[0, self.idx].cpu().numpy()
         lp, rp = self._feet()
         self.ball_skills.start(q, float(lp[2]), float(rp[2]))
@@ -689,7 +691,9 @@ def k1_3v3(run: antioch.ScenarioRun,
            support_meet_radius_m: float = antioch.param(99.0, ge=0.3,
                                                         le=99.0),
            use_getup: bool = antioch.param(False),
-           use_dribble: bool = antioch.param(False)) -> None:
+           use_dribble: bool = antioch.param(False),
+           bkick_range_m: float = antioch.param(20.0, ge=2.0,
+                                                le=30.0)) -> None:
     """6 K1s, scripted 3v3, referee/metrics parity with MuJoCo sim3v3."""
     import json
     import numpy as np
@@ -728,6 +732,7 @@ def k1_3v3(run: antioch.ScenarioRun,
                          map_location="cpu", weights_only=False)
     shared = {
         "use_getup": bool(use_getup), "use_dribble": bool(use_dribble),
+        "bkick_range_m": float(bkick_range_m),
         "clip": clip, "clip_root": clip_root,
         "clip_frames": int(clip["joint_pos"].shape[0]),
         "clip_dx": clip_dx, "handoff_frame": int(handoff_frame),
@@ -1279,6 +1284,7 @@ def k1_3v3(run: antioch.ScenarioRun,
         "strategies": list(strategies), "score": score,
         "ball_travel_m": round(ball_travel, 2),
         "use_getup": bool(use_getup), "use_dribble": bool(use_dribble),
+        "bkick_range_m": float(bkick_range_m),
         "robots": {p.name: {"kicks": p.kicks, "passes": p.passes,
                             "falls": p.falls, "resets": p.resets,
                             "getup_attempts": p.getup_attempts,

@@ -303,7 +303,8 @@ class BallSkills:
     in the robot frame (between feet, trunk yaw), goal_dir relative to
     robot yaw. Returns (target, BH_KP, BH_KD) in MJCF order."""
 
-    def __init__(self, nets=None):
+    def __init__(self, nets=None, kick_range_m=20.0):
+        self.kick_speed = math.sqrt(2 * 0.3 * kick_range_m)
         self.nets = nets or {
             "dribble": MlpNumpy.from_checkpoint(os.path.join(
                 ROOT, "policies/k1_bkick_dribble_v0.pt")),
@@ -330,7 +331,7 @@ class BallSkills:
         if self.last_ball is None:
             self.last_ball = pos
         dribble = skill == "dribble"
-        speed = DRIBBLE_SPEED if dribble else KICK_SPEED
+        speed = DRIBBLE_SPEED if dribble else self.kick_speed
         phase = 2 * math.pi * self.phase
         x = np.concatenate([
             gravity, gyro, pos * BALL_FACTOR, [goal_dir_r / math.pi],
