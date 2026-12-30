@@ -693,7 +693,9 @@ def k1_3v3(run: antioch.ScenarioRun,
            use_getup: bool = antioch.param(False),
            use_dribble: bool = antioch.param(False),
            bkick_range_m: float = antioch.param(20.0, ge=2.0,
-                                                le=30.0)) -> None:
+                                                le=30.0),
+           bkick_shot_heading_max_deg: float = antioch.param(
+               180.0, ge=5.0, le=180.0)) -> None:
     """6 K1s, scripted 3v3, referee/metrics parity with MuJoCo sim3v3."""
     import json
     import numpy as np
@@ -866,7 +868,20 @@ def k1_3v3(run: antioch.ScenarioRun,
                         in_range = (float(np.linalg.norm(
                             target_point - ball_pos[:2])) < 1.3
                             if passing else dist_goal < 2.3)
+                        # Shot-only heading gate (00:35 check):
+                        # both360 clean shots heading>40 deg had
+                        # median |err| 91 deg (16/18 >45), while
+                        # passes at ~141 deg heading still err
+                        # ~23 deg (BKick is omni/backward), so
+                        # passes are exempt. Forced at 7.5 s
+                        # (before 8 s dribble-lost) to avoid
+                        # deadlock. Default 180 = old behavior.
+                        shot_heading_ok = (
+                            passing or dribble_t > 7.5 or
+                            abs(wrap(want - p.yaw)) <= math.radians(
+                                bkick_shot_heading_max_deg))
                         if ((in_range or dribble_t > 5.0)
+                                and shot_heading_ok
                                 and time_s >= kick_lock_until
                                 and ball_speed < 1.5):
                             p.ball_skill = "kick"
@@ -1308,6 +1323,8 @@ def k1_3v3(run: antioch.ScenarioRun,
         "ball_travel_m": round(ball_travel, 2),
         "use_getup": bool(use_getup), "use_dribble": bool(use_dribble),
         "bkick_range_m": float(bkick_range_m),
+        "bkick_shot_heading_max_deg": float(
+            bkick_shot_heading_max_deg),
         "robots": {p.name: {"kicks": p.kicks, "passes": p.passes,
                             "falls": p.falls, "resets": p.resets,
                             "getup_attempts": p.getup_attempts,
@@ -1316,7 +1333,7 @@ def k1_3v3(run: antioch.ScenarioRun,
                             "dribble_touches": p.dribble_touches,
                             "bkicks": p.bkicks}
                    for p in players},
-        "events_total": len(events), "events": events[:300],
+        "events_total": len(events), "events": events[:1000],
         "handoff_frame": int(handoff_frame),
         "aim_bias_deg": float(aim_bias_deg),
         "goalie_clear_r": float(goalie_clear_r),

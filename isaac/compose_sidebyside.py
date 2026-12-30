@@ -15,7 +15,7 @@ run, out = sys.argv[1], sys.argv[2]
 W, H, FPS = 640, 360, 12
 d = np.load(os.path.join(run, "lidar_clouds.npz"))
 scans = [d[f"scan_{i}"] for i in range(len(d.files))]
-n_frames = 2250  # 187.5s at 12fps, matches scenario writers
+n_frames = int(len(scans) * 6.25)  # 360 scans/180s -> 2250 @12fps; scales with duration
 
 def lidar_frame(scan):
     img = Image.new("RGB", (W, H), (18, 24, 18))
