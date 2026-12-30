@@ -34,3 +34,32 @@ falls more often after a walk stop than k1_kick.pt.
 
 The kick policies name their clip under the key "clip" (k1_kick.pt and
 k1_kick_aim.pt: kick_R_p000_t01_swing15; k1_kick_v1.pt: kick_R_p000_t01).
+
+k1_Kick_Blind_Aim_Sim2real.pt is ours, the blind kick: the gated actor and
+critic of Booster-K1-Kick-Blind-Aim run blind_aim_v1 (model_3000), trained
+from scratch (walk part = k1_walk.pt, kick part from zero) on clip
+kick_R_p000_t01_swing15, a size 3 ball (key "ball_size": 3), every kick
+blind (key "blind": True), robot and ball domain randomization and the ankle
+linkage torque limit. Its ball input must be the clip's nominal ball spot
+seen from the clip's reference root (k1_mjlab/kick.py blind_ball_pos_b),
+never a measured ball. Setup: booster_deploy's walk (k1_contract.py).
+
+k1_Kick_Blind_Stance.pt is ours, the blind kick whose walk stops into the
+default stance: the gated actor and critic of Booster-K1-Kick-Blind-Stance
+run stance_v2 (model_250), started from k1_Kick_Blind_Aim_Sim2real.pt (same
+clip, size 3 ball, blind), stronger robot domain randomization
+(k1_mjlab/dr2.py). Its walk part was trained on too (key "own_walk": True),
+so it walks with its own walk mode, not with k1_walk.pt; it needs no stance
+gate. Its ball input is the blind one, as for k1_Kick_Blind_Aim_Sim2real.pt.
+Setup: booster_deploy's walk (k1_contract.py).
+
+k1_Kick_Chase.pt is ours, one network that walks to a ball it is told the
+place of and kicks it: the gated actor and critic of Booster-K1-Chase run
+chase_v7 (model_3499), which goes back over runs chase_v6 and chase_v5 and a
+Booster-K1-Chase-Clone run to k1_Kick_Blind_Stance.pt (same clip, size 3
+ball). Its walk part has 6 more inputs, the ball inputs (k1_mjlab/chase.py
+ball_obs), in both modes; with them at 0 it walks on a velocity command,
+stops and kicks blind like k1_Kick_Blind_Stance.pt. The kick inputs stay the
+blind ones. On the robot it needs booster_deploy's
+tasks/k1_kick/vision_kick.py, which keeps track of the ball.
+Setup: booster_deploy's walk (k1_contract.py).

@@ -157,3 +157,101 @@ def make_k1_kick_match_rl_cfg() -> RslRlOnPolicyRunnerCfg:
     cfg.experiment_name = "k1_kick_match"
     cfg.max_iterations = 3000
     return cfg
+
+
+def make_k1_kick_blind_critic_rl_cfg() -> RslRlOnPolicyRunnerCfg:
+    """Blind kick from scratch, step 1 (kick_train.KickBlindCriticWarmupPPO):
+    warm the gated critic under the frozen walk actor (kick part zero), in the
+    blind, randomized, size 3 ball environment. As the first kick's warm-up."""
+    cfg = make_k1_kick_critic_rl_cfg()
+    cfg.algorithm.class_name = "k1_mjlab.kick_train:KickBlindCriticWarmupPPO"
+    cfg.experiment_name = "k1_kick_blind_critic"
+    return cfg
+
+
+def make_k1_kick_blind_rl_cfg() -> RslRlOnPolicyRunnerCfg:
+    """Blind kick from scratch, step 2 (kick_train.KickBlindPPO): KickPPO's
+    settings (the first kick's), the kick part trained from zero on the clip
+    tracking rewards, with step 1's critic ($K1_KICK_CRITIC, required)."""
+    cfg = make_k1_kick_train_rl_cfg()
+    cfg.algorithm.class_name = "k1_mjlab.kick_train:KickBlindPPO"
+    cfg.experiment_name = "k1_kick_blind"
+    return cfg
+
+
+def make_k1_kick_blind_aim_rl_cfg() -> RslRlOnPolicyRunnerCfg:
+    """Blind kick from scratch, step 3 (kick_train.KickBlindAimPPO): Aim's
+    settings (shooting rewards ramped over AIM_RAMP_ITERATIONS, 5000
+    iterations) from step 2's policy ($K1_KICK_INIT, required)."""
+    cfg = make_k1_kick_aim_rl_cfg()
+    cfg.algorithm.class_name = "k1_mjlab.kick_train:KickBlindAimPPO"
+    cfg.experiment_name = "k1_kick_blind_aim"
+    return cfg
+
+
+def make_k1_kick_blind_stance_critic_rl_cfg() -> RslRlOnPolicyRunnerCfg:
+    """Stop into the default stance, step 1 (kick_train.KickStanceCriticWarmupPPO):
+    the deployed blind kick's actor frozen, a critic warmed from critic_v1 (kick
+    part 0) on the stop-stance rewards and level 2 randomization, 500
+    iterations as the blind kick's warm-up."""
+    cfg = make_k1_kick_critic_rl_cfg()
+    cfg.algorithm.class_name = "k1_mjlab.kick_train:KickStanceCriticWarmupPPO"
+    cfg.experiment_name = "k1_kick_blind_stance_critic"
+    cfg.max_iterations = 500
+    return cfg
+
+
+def make_k1_kick_blind_stance_rl_cfg() -> RslRlOnPolicyRunnerCfg:
+    """Step 2 (kick_train.KickStancePPO): the whole actor but its std trains,
+    held to the start by the anchor loss. KickPPO's adaptive learning rate
+    with half its KL target (the walk is in play now: smaller steps), no
+    entropy bonus (the std is fixed), 1000 iterations saved every 125: the
+    stance is learned within about 250 and later checkpoints can trade it
+    away, so pick the checkpoint by check_stance."""
+    cfg = make_k1_kick_train_rl_cfg()
+    cfg.algorithm.class_name = "k1_mjlab.kick_train:KickStancePPO"
+    cfg.algorithm.desired_kl = 0.005
+    cfg.algorithm.entropy_coef = 0.0
+    cfg.experiment_name = "k1_kick_blind_stance"
+    cfg.max_iterations = 1000
+    cfg.save_interval = 125
+    return cfg
+
+
+CHASE_OBS_GROUPS = {
+    # The ball belongs to the walk part: on in both modes (chase.py).
+    "actor": ("actor", "ball", "actor_kick", "mode"),
+    "critic": ("critic", "critic_ball", "critic_kick", "mode"),
+}
+# 1 / (1 - gamma) = 20 s. A discount is a time penalty too: with 0.998 a kick
+# worth 22 loses 2 points a second, four times chase.py's time term; with
+# 0.999 1.
+CHASE_GAMMA = 0.999
+
+
+def make_k1_chase_clone_rl_cfg() -> RslRlOnPolicyRunnerCfg:
+    """Walk to the ball, step 1 (chase_train.ChaseClonePPO): the actor copies
+    the steered blind-stance policy from the ball inputs, the critic learns
+    its returns. Fixed learning rate: there is no policy gradient here."""
+    cfg = make_k1_kick_rl_cfg()
+    cfg.obs_groups = dict(CHASE_OBS_GROUPS)
+    cfg.algorithm.class_name = "k1_mjlab.chase_train:ChaseClonePPO"
+    cfg.algorithm.gamma = CHASE_GAMMA
+    cfg.algorithm.learning_rate = 5.0e-4
+    cfg.experiment_name = "k1_chase_clone"
+    cfg.max_iterations = 300
+    cfg.save_interval = 50
+    return cfg
+
+
+def make_k1_chase_rl_cfg() -> RslRlOnPolicyRunnerCfg:
+    """Step 2 (chase_train.ChasePPO): PPO from step 1's networks, the hold on
+    the teacher fading. Settings of the blind-stance run."""
+    cfg = make_k1_kick_blind_stance_rl_cfg()
+    cfg.obs_groups = dict(CHASE_OBS_GROUPS)
+    cfg.algorithm.class_name = "k1_mjlab.chase_train:ChasePPO"
+    cfg.algorithm.gamma = CHASE_GAMMA
+    cfg.experiment_name = "k1_chase"
+    cfg.max_iterations = 3500
+    cfg.save_interval = 250
+    return cfg

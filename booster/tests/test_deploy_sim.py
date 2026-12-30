@@ -166,5 +166,62 @@ class DeploySimTest(unittest.TestCase):
         self.assertIsNone(r["fell"])
 
 
+    # --- k1_kick_blind --------------------------------------------------------
+
+    def test_blind_kick_inputs_match_the_export(self):
+        """The task's 129 kick inputs are k1_export.KickReference's (which the export
+        checks against the training environment), at every clip frame, for a robot
+        turned and tilted away from the clip's heading."""
+        import math
+
+        import torch
+
+        import deploy_sim
+        from k1_export import KickReference
+
+        ctrl = deploy_sim.make_controller("k1_kick_blind")
+        ctrl.update_state()
+        ctrl.start()
+        p = ctrl.policy
+        ref = KickReference(str(DEPLOY / "tasks" / "k1_kick" / p.cfg.clip_path))
+        yaw, roll = 0.7, 0.05
+        quat = torch.tensor([math.cos(yaw / 2) * math.cos(roll / 2), math.cos(yaw / 2) * math.sin(roll / 2),
+                             math.sin(yaw / 2) * math.sin(roll / 2), math.sin(yaw / 2) * math.cos(roll / 2)])
+        ctrl.robot.data.root_quat_w = quat
+        p._start_kick()
+        ref.start(quat)
+        for t in range(p.num_frames + 2):
+            np.testing.assert_allclose(p.kick_observation(t).numpy(), ref.observation(t, quat).numpy(), atol=1e-5)
+
+    def test_blind_kick_and_estop(self):
+        """From Booster's standing walk: k kicks (no fall, the ball goes off near the
+        clip's direction), then the operator's e-stop stops the policy for good."""
+        import deploy_sim
+
+        r = deploy_sim.run("k1_kick_blind", deploy_sim.parse_script("stand:1 kick:4 estop:0.5"),
+                           handover=True, quiet=True, ball=True, ankle_linkage=True)
+        self.assertIsNone(r["fell"])
+        self.assertEqual(len(r["kicks"]), 1)
+        kick = r["kicks"][0]
+        self.assertGreater(kick["travel"], 3.0)
+        self.assertLess(abs(kick["direction"] - kick["aimed"]), 15.0)
+        self.assertEqual(r["estop"]["policy_state"], "walk")
+        self.assertFalse(r["estop"]["policy_ran_after"])
+
+    def test_blind_kick_waits_for_a_still_robot(self):
+        """A k right after walking starts nothing for settle_s (the robot stands with a
+        zero command); from a robot already standing that long it kicks at once."""
+        import deploy_sim
+
+        r = deploy_sim.run("k1_kick_blind", deploy_sim.parse_script("walk:0.5,0,0:1 kick:0.9"),
+                           handover=True, quiet=True, ball=True, track=True)
+        self.assertEqual(r["kicks"], [])
+        self.assertEqual(r["policy"].state, "settle")
+        r = deploy_sim.run("k1_kick_blind", deploy_sim.parse_script("stand:1.5 kick:0.2"),
+                           handover=True, quiet=True, ball=True, track=True)
+        self.assertEqual(len(r["kicks"]), 1)
+        self.assertEqual(r["policy"].state, "kick")
+
+
 if __name__ == "__main__":
     unittest.main()

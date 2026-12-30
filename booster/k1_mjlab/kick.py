@@ -191,6 +191,11 @@ class TaskModeCommandCfg(CommandTermCfg):
     """Walk, stop, kick: when the kick is due, start it only if the feet
     stand as in the clip's first frame; otherwise re-step and check again
     (stance_gate.py)."""
+    stand_after_kick: bool = False
+    """Hold the walk's velocity command at 0 after the kick's handoff (until
+    the episode ends), so the walk that takes over is asked to stop and
+    stand: what the robot does after a kick (the stop-stance rewards,
+    stop_stance.py, then pull its feet back to the default stance)."""
     blind_probability: float = 0.0
     """Chance that a kick is blind, drawn at its start. A blind kick's actor
     is told the ball lies at the clip's nominal spot for the whole kick (no
@@ -260,6 +265,10 @@ class TaskModeCommand(CommandTerm):
         self.resteps = torch.zeros(n, dtype=torch.long, device=dev)
         self.restep_at = torch.full((n,), -1, dtype=torch.long, device=dev)
         self.stance_err_at_kick = torch.full((n,), float("nan"), device=dev)
+        # Policy steps the walk has been asked to stand still (loco mode,
+        # velocity command 0) without a break; 0 while moving or kicking.
+        # The stop-stance rewards read it (stop_stance.py).
+        self.stop_steps = torch.zeros(n, dtype=torch.long, device=dev)
 
     @property
     def command(self) -> torch.Tensor:
@@ -377,6 +386,7 @@ class TaskModeCommand(CommandTerm):
         self.resteps[env_ids] = 0
         self.restep_at[env_ids] = -1
         self.stance_err_at_kick[env_ids] = float("nan")
+        self.stop_steps[env_ids] = 0
         self.clip_t[env_ids] = 0
         if self.cfg.walk_before_kick_s is not None:
             # Walk, stop, kick: loco mode first, the kick planned.
@@ -406,6 +416,28 @@ class TaskModeCommand(CommandTerm):
         """Start a kick now in env_ids: aim, the clip laid onto the robot
         where it stands, the ball placed for the clip's strike, the target."""
         n, dev = len(env_ids), self.device
+        root, align, align_pos = self._lay_clip(env_ids)
+        # The clip's ball, laid onto the robot the same way, as an offset
+        # from the robot's root in its heading frame.
+        ball_w = quat_apply(align, self.clip.ball_pos_w.expand(n, 3)) + align_pos
+        self.ball_offset_b[env_ids] = quat_apply_inverse(yaw_quat(root[:, 3:7]), ball_w - root[:, :3])[:, :2]
+        self._place_ball(env_ids)
+        # Blind kicks: the actor is told the nominal spot, resting on the floor.
+        self.blind[env_ids] = torch.rand(n, device=dev) < self.cfg.blind_probability
+        ball_w[:, 2] = self._env.scene.env_origins[env_ids, 2] + BALL_RADIUS
+        self.blind_ball_w[env_ids] = ball_w
+        # Paper Eq. 3: the target is D from the ball, along the kick's
+        # direction turned by the aim.
+        ball_pos = self.ball_position()[env_ids]
+        angle = self.clip.bearing_w + self.aim_angle[env_ids]
+        direction = torch.stack([torch.cos(angle), torch.sin(angle), torch.zeros_like(angle)], dim=1)
+        self.target_w[env_ids] = ball_pos + TARGET_DISTANCE * quat_apply(align, direction)
+        self._zero_velocity_command()
+
+    def _lay_clip(self, env_ids: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Put env_ids in kick mode with a fresh aim and lay the clip onto the
+        robot. Returns the robot's root (qpos) and the clip's transform."""
+        n, dev = len(env_ids), self.device
         self.is_kick[env_ids] = True
         self.kick_started[env_ids] = True
         self.aim_angle[env_ids] = torch.empty(n, device=dev).uniform_(-self.cfg.aim_range, self.cfg.aim_range)
@@ -427,22 +459,7 @@ class TaskModeCommand(CommandTerm):
         align_pos[:, 2] = self._env.scene.env_origins[env_ids, 2]
         self.align_quat[env_ids] = align
         self.align_pos[env_ids] = align_pos
-        # The clip's ball, laid onto the robot the same way, as an offset
-        # from the robot's root in its heading frame.
-        ball_w = quat_apply(align, self.clip.ball_pos_w.expand(n, 3)) + align_pos
-        self.ball_offset_b[env_ids] = quat_apply_inverse(yaw_quat(root[:, 3:7]), ball_w - root[:, :3])[:, :2]
-        self._place_ball(env_ids)
-        # Blind kicks: the actor is told the nominal spot, resting on the floor.
-        self.blind[env_ids] = torch.rand(n, device=dev) < self.cfg.blind_probability
-        ball_w[:, 2] = self._env.scene.env_origins[env_ids, 2] + BALL_RADIUS
-        self.blind_ball_w[env_ids] = ball_w
-        # Paper Eq. 3: the target is D from the ball, along the kick's
-        # direction turned by the aim.
-        ball_pos = self.ball_position()[env_ids]
-        angle = self.clip.bearing_w + self.aim_angle[env_ids]
-        direction = torch.stack([torch.cos(angle), torch.sin(angle), torch.zeros_like(angle)], dim=1)
-        self.target_w[env_ids] = ball_pos + TARGET_DISTANCE * quat_apply(align, direction)
-        self._zero_velocity_command()
+        return root, align, align_pos
 
     def _place_ball(self, env_ids: torch.Tensor) -> None:
         """In front of the robot for kicking envs, parked for the others."""
@@ -492,6 +509,9 @@ class TaskModeCommand(CommandTerm):
         # The velocity term may have re-drawn or re-aimed its command this step.
         self._zero_velocity_command()
         self._update_ball_touched()
+        twist = self._env.command_manager.get_term(self.cfg.velocity_command_name)
+        still = ~self.is_kick & (twist.vel_command_b.abs().amax(dim=1) == 0.0)
+        self.stop_steps = torch.where(still, self.stop_steps + 1, 0)
 
     def _update_ball_touched(self) -> None:
         if not self.cfg.physical_ball:  # the virtual ball is met at the strike
@@ -512,7 +532,10 @@ class TaskModeCommand(CommandTerm):
 
     def _zero_velocity_command(self) -> None:
         twist = self._env.command_manager.get_term(self.cfg.velocity_command_name)
-        twist.vel_command_b[self.is_kick | self.stopping] = 0.0
+        zero = self.is_kick | self.stopping
+        if self.cfg.stand_after_kick:
+            zero = zero | (self.handoff_steps >= 0)
+        twist.vel_command_b[zero] = 0.0
         # A re-step walks straight ahead on its own schedule.
         stepping = (self.restep_at >= 0) & ~self.kick_started
         if bool(stepping.any()):

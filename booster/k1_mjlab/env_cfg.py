@@ -16,6 +16,7 @@ and changes only what the K1 and Booster's policy need:
 
 from __future__ import annotations
 
+import dataclasses
 import math
 
 import torch
@@ -313,16 +314,28 @@ PUSH_VELOCITY = {"x": (-0.3, 0.3), "y": (-0.3, 0.3), "roll": (-0.2, 0.2),
                  "pitch": (-0.2, 0.2), "yaw": (-0.3, 0.3)}
 
 
-def add_robot_dr(cfg: ManagerBasedRlEnvCfg) -> None:
+def add_robot_dr(cfg: ManagerBasedRlEnvCfg, level: int = 1, push_ramp_steps: int = 0) -> None:
     """The robot_dr events (constants above). Friction, gains and foot
-    friction are redrawn every episode; mass, COM and encoder bias once."""
+    friction are redrawn every episode; mass, COM and encoder bias once.
+    level 2: dr2.py's wider ranges and its additions (sustained pushes,
+    ramped in over push_ramp_steps env steps; torque caps; ankle linkage
+    share; walk-frame sensor noise)."""
     from mjlab.envs.mdp import dr
     from mjlab.managers.event_manager import EventTermCfg
     from mjlab.managers.scene_entity_config import SceneEntityCfg
 
+    from k1_mjlab import dr2
     from k1_mjlab.robot import FOOT_GEOMS
 
-    cfg.scene.entities["robot"] = k1_robot_cfg(delay_steps=DELAY_STEPS, foot_priority=True)
+    if level not in (1, 2):
+        raise ValueError(f"robot_dr_level is 1 or 2, got {level}")
+    two = level == 2
+    delay = dr2.DELAY_STEPS if two else DELAY_STEPS
+    kp, kd = (dr2.KP_SCALE, dr2.KD_SCALE) if two else (KP_SCALE, KD_SCALE)
+    foot_friction = dr2.FOOT_FRICTION if two else FOOT_FRICTION
+    trunk_com = dr2.TRUNK_COM if two else TRUNK_COM
+    encoder_bias = dr2.ENCODER_BIAS if two else ENCODER_BIAS
+    cfg.scene.entities["robot"] = k1_robot_cfg(delay_steps=delay, foot_priority=True)
     for i, (pattern, ranges) in enumerate(JOINT_FRICTION.items()):
         cfg.events[f"joint_friction_{i}"] = EventTermCfg(
             mode="reset",
@@ -333,14 +346,14 @@ def add_robot_dr(cfg: ManagerBasedRlEnvCfg) -> None:
     cfg.events["pd_gains"] = EventTermCfg(
         mode="reset",
         func=dr.pd_gains,
-        params={"asset_cfg": SceneEntityCfg("robot"), "kp_range": KP_SCALE,
-                "kd_range": KD_SCALE, "operation": "scale"},
+        params={"asset_cfg": SceneEntityCfg("robot"), "kp_range": kp,
+                "kd_range": kd, "operation": "scale"},
     )
     cfg.events["foot_friction"] = EventTermCfg(
         mode="reset",
         func=dr.geom_friction,
         params={"asset_cfg": SceneEntityCfg("robot", geom_names=FOOT_GEOMS),
-                "operation": "abs", "ranges": FOOT_FRICTION, "axes": [0],
+                "operation": "abs", "ranges": foot_friction, "axes": [0],
                 "shared_random": True},
     )
     cfg.events["trunk_mass"] = EventTermCfg(
@@ -353,12 +366,12 @@ def add_robot_dr(cfg: ManagerBasedRlEnvCfg) -> None:
         mode="startup",
         func=dr.body_com_offset,
         params={"asset_cfg": SceneEntityCfg("robot", body_names=(TRUNK,)),
-                "operation": "add", "ranges": TRUNK_COM},
+                "operation": "add", "ranges": trunk_com},
     )
     cfg.events["encoder_bias"] = EventTermCfg(
         mode="startup",
         func=dr.encoder_bias,
-        params={"asset_cfg": SceneEntityCfg("robot"), "bias_range": ENCODER_BIAS},
+        params={"asset_cfg": SceneEntityCfg("robot"), "bias_range": encoder_bias},
     )
     cfg.events["push_robot"] = EventTermCfg(
         mode="interval",
@@ -366,6 +379,34 @@ def add_robot_dr(cfg: ManagerBasedRlEnvCfg) -> None:
         func=envs_mdp.push_by_setting_velocity,
         params={"velocity_range": PUSH_VELOCITY},
     )
+    if not two:
+        return
+    cfg.events["effort_limits"] = EventTermCfg(
+        mode="reset",
+        func=dr.effort_limits,
+        params={"asset_cfg": SceneEntityCfg("robot"), "effort_limit_range": dr2.EFFORT_SCALE,
+                "operation": "scale"},
+    )
+    cfg.events["ankle_margin"] = EventTermCfg(
+        mode="reset", func=dr2.ankle_margin, params={"margin_range": dr2.ANKLE_MARGIN},
+    )
+    cfg.events["sustained_push"] = EventTermCfg(
+        mode="step",
+        func=dr2.sustained_push,
+        params={"asset_cfg": SceneEntityCfg("robot", body_names=(TRUNK,)),
+                "force_max": dr2.PUSH_FORCE_MAX, "duration_s": dr2.PUSH_DURATION_S,
+                "cooldown_s": dr2.PUSH_COOLDOWN_S},
+    )
+    from mjlab.managers.curriculum_manager import CurriculumTermCfg
+    from mjlab.utils.noise import UniformNoiseCfg
+
+    cfg.curriculum["push_ramp"] = CurriculumTermCfg(
+        func=dr2.push_ramp, params={"event_name": "sustained_push", "ramp_steps": push_ramp_steps},
+    )
+    noise = dr2.walk_frame_noise()
+    actor = cfg.observations["actor"]
+    actor.terms["booster_frame"].noise = UniformNoiseCfg(n_min=tuple(-x for x in noise), n_max=tuple(noise))
+    actor.enable_corruption = True
 
 
 def make_k1_kick_env_cfg(
@@ -383,6 +424,9 @@ def make_k1_kick_env_cfg(
     robot_dr: bool = False,
     aim_range: float | None = None,
     blind_probability: float = 0.0,
+    robot_dr_level: int = 1,
+    push_ramp_steps: int = 0,
+    stop_stance: bool = False,
 ):
     """The walk environment plus a ball, a task mode with its kick clip, and
     the gated kick observations, rewards and terminations (kick.py).
@@ -423,6 +467,15 @@ def make_k1_kick_env_cfg(
     at the clip's nominal spot instead of where it is
     (kick.TaskModeCommandCfg.blind_probability): the kick with no perception.
 
+    robot_dr_level: 2 for dr2.py's wider randomization (with robot_dr);
+    push_ramp_steps: its sustained pushes ramp in over this many env steps.
+
+    stop_stance: the walk learns to stop into the default stance
+    (stop_stance.py): its rewards, gated to loco mode, count while the
+    velocity command is 0; after a kick's handoff the command is held at 0
+    (kick.TaskModeCommandCfg.stand_after_kick); the stance the kicking
+    episodes end in is logged (Curriculum/stop_stance/*).
+
     shooting_ramp_steps: the paper's Stage 3. Adds the shooting terms
     ("kick_shoot_*", kick_rewards.SHOOTING_TERMS), gated to kick mode, their
     weights growing linearly from 0 to full over this many env steps
@@ -457,8 +510,9 @@ def make_k1_kick_env_cfg(
     if aim_range is not None:
         cfg.commands["task"].aim_range = aim_range
     cfg.commands["task"].blind_probability = blind_probability
+    cfg.commands["task"].stand_after_kick = stop_stance
     if robot_dr:
-        add_robot_dr(cfg)
+        add_robot_dr(cfg, level=robot_dr_level, push_ramp_steps=push_ramp_steps)
     if walk_before_kick_s is not None:
         cfg.commands["task"].start_frames = (0, 0)  # the whole stance to settle in
     if speed_curriculum or walk_speed_level is not None:
@@ -559,6 +613,15 @@ def make_k1_kick_env_cfg(
                 func=kick_rewards.shooting_ramp,
                 params={"weights": weights, "ramp_steps": shooting_ramp_steps},
             )
+    if stop_stance:
+        from mjlab.managers.curriculum_manager import CurriculumTermCfg
+
+        from k1_mjlab import stop_stance as stop
+
+        for name, (weight, params) in stop.STOP_TERMS.items():
+            rewards[f"stop_{name}"] = gate(RewardTermCfg(func=stop.STOP_FUNCS[name], weight=weight,
+                                                         params=params), LOCO)
+        cfg.curriculum["stop_stance"] = CurriculumTermCfg(func=stop.stop_stance_metrics)
     cfg.rewards = rewards
 
     # --- Terminations. The walk's three (tilt over 70 deg, trunk below
@@ -573,4 +636,60 @@ def make_k1_kick_env_cfg(
     cfg.terminations["kick_handoff_timeout"] = TerminationTermCfg(
         func=kick_rewards.handoff_timeout, time_out=True
     )
+    return cfg
+
+
+def make_k1_chase_env_cfg(play: bool = False, start_level: int = 0, raise_level: bool = True,
+                          play_probability: float | None = None, **kick_env):
+    """make_k1_kick_env_cfg's walk, stop, kick episodes (``kick_env``: the
+    blind-stance task's arguments), of which a share becomes "walk to the ball
+    and kick it" (chase.py, which describes the episode, the ball inputs, the
+    teacher and the rewards). Four observation groups are added:
+
+      ball         6  the ball and the goal for the actor, in both modes
+      critic_ball 12  the same and the truth, for the critic
+      teacher    690  the walk's frames as the steering rule would have them
+                      (chase_train.py's anchor reads it, no network does)
+
+    start_level, raise_level: the first of chase.LEVELS, and whether success
+    raises it. play_probability: the share (chase.PLAY_PROBABILITY)."""
+    from mjlab.managers.curriculum_manager import CurriculumTermCfg
+
+    from k1_mjlab import chase
+
+    cfg = make_k1_kick_env_cfg(play=play, stop_stance=True, **kick_env)
+    old = cfg.commands["task"]
+    task = chase.ChaseCommandCfg(**{f.name: getattr(old, f.name) for f in dataclasses.fields(old)},
+                                 start_level=start_level)
+    if play_probability is not None:
+        task.play_probability = play_probability
+    cfg.commands["task"] = task
+    cfg.commands["steer"] = chase.SteerCommandCfg()
+
+    def group(func, params=None, **kw):
+        term = ObservationTermCfg(func=func, params=params or {}, **kw)
+        return ObservationGroupCfg(terms={"value": term}, concatenate_terms=True, enable_corruption=False)
+
+    cfg.observations["ball"] = group(chase.ball)
+    cfg.observations["critic_ball"] = group(chase.critic_ball)
+    cfg.observations["teacher"] = group(booster_frame, {"command_name": "steer"}, history_length=HISTORY)
+
+    # The feet's rewards ask whether the walk is told to move.
+    for name in ("foot_clearance", "foot_swing_height", "foot_slip", "soft_landing"):
+        params = cfg.rewards[name].params
+        if "command_name" not in params:
+            raise KeyError(f"{name} reads no command")
+        params["command_name"] = "steer"
+    cfg.rewards = chase.scale_rewards(cfg.rewards)
+    for name, (func, weight) in chase.CHASE_TERMS.items():
+        cfg.rewards[f"chase_{name}"] = RewardTermCfg(func=func, weight=weight)
+    cfg.terminations["kick_handoff_timeout"].func = chase.drive_timeout
+    cfg.terminations["chase_done"] = TerminationTermCfg(func=chase.done)
+    cfg.terminations["chase_no_kick"] = TerminationTermCfg(func=chase.no_kick)
+    cfg.terminations["chase_bumped"] = TerminationTermCfg(func=chase.bumped)
+    cfg.terminations["chase_ball_lost"] = TerminationTermCfg(func=chase.ball_lost)
+    cfg.curriculum["chase"] = CurriculumTermCfg(func=chase.chase_levels, params={"raise_level": raise_level})
+    if not play:
+        # Room for NO_KICK_S, the clip and the stand after it.
+        cfg.episode_length_s = chase.NO_KICK_S + 7.0
     return cfg

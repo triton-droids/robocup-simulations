@@ -34,6 +34,12 @@ RESTEP_SETTLE_S = 1.0  # s standing before the next check
 RESTEP_TOTAL_S = RESTEP_S + RESTEP_RAMP_S + RESTEP_SETTLE_S
 MAX_RESTEPS = 4
 FEET = ("left_ankle_roll_link", "right_ankle_roll_link")
+# The default stance: both feet as in k1_contract.DEFAULT_POS (K1_22dof.xml
+# forward kinematics), side by side. Every kick trains from it (the walk's
+# reset pose), and the stop-stance rewards (stop_stance.py) bring the walk
+# back to it whenever it stops.
+DEFAULT_STANCE_DX = 0.0  # m
+DEFAULT_STANCE_WIDTH = 0.1924  # m
 
 
 def yaw_of(quat):
@@ -50,6 +56,13 @@ def stance_dx(left, right, yaw):
     lib = _lib(yaw)
     d = left[..., :2] - right[..., :2]
     return lib.cos(yaw) * d[..., 0] + lib.sin(yaw) * d[..., 1]
+
+
+def stance_width(left, right, yaw):
+    """(left - right) foot position across the heading, to the left (m)."""
+    lib = _lib(yaw)
+    d = left[..., :2] - right[..., :2]
+    return -lib.sin(yaw) * d[..., 0] + lib.cos(yaw) * d[..., 1]
 
 
 def stance_error(left, right, root_quat, clip_dx):

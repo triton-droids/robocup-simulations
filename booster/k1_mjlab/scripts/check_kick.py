@@ -70,6 +70,9 @@ def main() -> None:
     parser.add_argument("--device", default="cpu")
     parser.add_argument("--no-ball", action="store_true",
                         help="no ball to touch (the kick observations see a virtual one); ball rows n/a")
+    parser.add_argument("--blind", action="store_true",
+                        help="every kick blind: the actor is told the clip's nominal ball spot")
+    parser.add_argument("--dr", action="store_true", help="robot and ball domain randomization (training's)")
     parser.add_argument("--walk-vx", type=float, help="walk, stop, kick: forward speed (m/s)")
     parser.add_argument("--walk-wz", type=float, default=0.0, help="turn rate while walking (rad/s)")
     parser.add_argument("--walk-s", type=float, default=2.0, help="seconds of walking before the stop")
@@ -84,6 +87,9 @@ def main() -> None:
         stop_before_kick_s=(args.stop_s, args.stop_s),
         physical_ball=not args.no_ball,
         clip_file=None if args.baseline else str(policy_clip(args.checkpoint)),
+        blind_probability=1.0 if args.blind else 0.0,
+        ball_dr=args.dr,
+        robot_dr=args.dr,
     )
     cfg.scene.num_envs = args.num_envs
     cfg.commands["task"].start_frames = (0, 0)

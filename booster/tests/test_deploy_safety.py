@@ -29,12 +29,12 @@ def _stubs() -> dict:
         m.__dict__.update(attrs)
         return m
 
-    codes = NS(ABS_X=0, ABS_Y=1, ABS_Z=2, ABS_RX=3, EV_KEY=1, EV_ABS=3, BTN_X=307, BTN_A=304, BTN_Y=308)
+    codes = NS(ABS_X=0, ABS_Y=1, ABS_Z=2, ABS_RX=3, EV_KEY=1, EV_ABS=3, BTN_X=307, BTN_A=304, BTN_Y=308, BTN_B=305)
     mods = [
         mod("evdev", ecodes=codes, InputDevice=object, list_devices=lambda: []),
         mod("rclpy", ok=lambda: True, init=lambda: None, spin_until_future_complete=mock.Mock()),
         mod("rclpy.executors", SingleThreadedExecutor=mock.Mock, ExternalShutdownException=Exception),
-        mod("rclpy.qos", QoSProfile=mock.Mock, ReliabilityPolicy=NS(BEST_EFFORT=0, RELIABLE=1),
+        mod("rclpy.qos", QoSProfile=mock.Mock, DurabilityPolicy=NS(VOLATILE=2, TRANSIENT_LOCAL=1), ReliabilityPolicy=NS(BEST_EFFORT=0, RELIABLE=1),
             HistoryPolicy=NS(KEEP_LAST=0)),
         mod("booster_interface"),
         mod("booster_interface.msg", BoosterApiReqMsg=mock.Mock, LowState=object, LowCmd=object,
@@ -73,6 +73,7 @@ class DeploySafetyTest(unittest.TestCase):
                    booster=self.cfg.BoosterRobotControllerCfg(exit_mode=exit_mode))
         p.remoteControlService = mock.Mock()
         p.remoteControlService.kick_requested.return_value = False
+        p.remoteControlService.estop_requested.return_value = False
         p._change_robot_mode = mock.Mock(return_value=True)
         p.start_custom_mode_conditionally = lambda: True
         p.start_rl_gait_conditionally = lambda wait_for_trigger=True: True
@@ -165,6 +166,28 @@ class DeploySafetyTest(unittest.TestCase):
                 c = self.controller(portal)
                 self.assertEqual(c.kick_requested(), started)
                 self.assertFalse(c.kick_requested())  # consumed
+
+    def test_operator_estop_ends_in_damping(self):
+        """Keyboard 'z' / remote B: the run ends and the robot goes to damping, whatever
+        exit_mode says, before a kick pressed at the same time reaches the task."""
+        portal = self.portal(exit_mode="walking")
+        portal.remoteControlService.estop_requested.return_value = True
+        portal.remoteControlService.kick_requested.return_value = True
+        portal.inference_process = NS(is_alive=lambda: True)
+        portal.run()
+        self.assertTrue(portal.safety_abort_event.is_set() and portal.exit_event.is_set())
+        portal._change_robot_mode.assert_called_once_with("damping")
+        self.assertFalse(portal.kick_request_event.is_set())
+
+    def test_estop_key_and_button(self):
+        """'z' on the keyboard latches one e-stop; so does B on the remote topic."""
+        r = self.remote()
+        r.joystick, r._topic_estop, r.keyboard_estop = None, False, False
+        r._handle_keyboard_press("z")
+        self.assertTrue(r.estop_requested())
+        self.assertFalse(r.estop_requested())  # consumed
+        r._topic_estop = True  # the topic callback's B
+        self.assertTrue(r.estop_requested())
 
     def test_rpc_without_an_answer_returns(self):
         portal = self.portal()

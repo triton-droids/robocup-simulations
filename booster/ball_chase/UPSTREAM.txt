@@ -1,0 +1,6 @@
+kf.py and tracker.py are copied, not modified, from triton-droids/embedded,
+branch feat/platform-abstraction, commit bfeb56de (2026-12-25),
+perception/humanoid_ball_chase/humanoid_ball_chase/tracking/: the ball tracker
+that runs on the K1. booster/chase_sim.py runs it on simulated detections, so
+the controller sees what /ball_chase/status will give it. Copy them again when
+they change there.

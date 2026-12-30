@@ -51,6 +51,9 @@ class AnkleLinkageActuator(IdealPdActuator[AnkleLinkageActuatorCfg]):
         self.default_stiffness = self.stiffness.clone()
         self.default_damping = self.damping.clone()
         self.default_force_limit = self.force_limit.clone()
+        # The linkage's share of the motors' torque, per env (dr2.ankle_margin
+        # redraws it; cfg.margin otherwise).
+        self.margin = torch.full((data.nworld,), float(self.cfg.margin), device=device)
         self.pairs = [(names.index(f"{s}_ankle_pitch_joint"), names.index(f"{s}_ankle_roll_joint"), s)
                       for s in SIDES]
 
@@ -60,5 +63,5 @@ class AnkleLinkageActuator(IdealPdActuator[AnkleLinkageActuatorCfg]):
         out = tau.clone()
         for ip, ir, side in self.pairs:
             out[:, ip], out[:, ir] = limit_ankle_torch(
-                tau[:, ip], tau[:, ir], cmd.pos[:, ip], cmd.pos[:, ir], side, self.cfg.margin)
+                tau[:, ip], tau[:, ir], cmd.pos[:, ip], cmd.pos[:, ir], side, self.margin)
         return out

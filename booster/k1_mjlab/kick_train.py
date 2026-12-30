@@ -160,3 +160,163 @@ class KickMatchPPO(KickPPO):
         start = match_start_checkpoint()
         load_gated_actor(self.actor, start)
         load_critic(self.critic, start)
+
+
+# Blind kick from scratch (Booster-K1-Kick-Blind-Critic, -Blind, -Blind-Aim):
+# only k1_walk.pt and critic_v1 are reused; no earlier kick policy. Each step
+# names its start explicitly, so a missing variable cannot fall back to an old
+# kick, and the ball must be the league's (K1_BALL_SIZE=3).
+BLIND_BALL_SIZE = 3
+
+
+def _require_blind_setup(var: str | None = None) -> str | None:
+    from k1_mjlab.ball import BALL_SIZE
+
+    if BALL_SIZE != BLIND_BALL_SIZE:
+        raise RuntimeError(f"the blind kick trains on a size {BLIND_BALL_SIZE} ball: "
+                           f"set K1_BALL_SIZE={BLIND_BALL_SIZE} (got {BALL_SIZE})")
+    if var is None:
+        return None
+    path = os.environ.get(var)
+    if not path or not Path(path).is_file():
+        raise RuntimeError(f"set {var} to the previous blind-kick step's checkpoint (got {path!r})")
+    return path
+
+
+class KickBlindCriticWarmupPPO(KickCriticWarmupPPO):
+    def __init__(self, actor, critic, storage, **kwargs):
+        _require_blind_setup()
+        super().__init__(actor, critic, storage, **kwargs)
+
+
+class KickBlindPPO(KickPPO):
+    def load_start(self) -> None:
+        critic = _require_blind_setup("K1_KICK_CRITIC")
+        load_booster_actor(self.actor)  # walk part = k1_walk.pt, kick part zero
+        load_critic(self.critic, critic)
+
+
+class KickBlindAimPPO(KickPPO):
+    def load_start(self) -> None:
+        start = _require_blind_setup("K1_KICK_INIT")
+        load_gated_actor(self.actor, start)
+        load_critic(self.critic, start)
+
+
+# Stop into the default stance (Booster-K1-Kick-Blind-Stance-Critic,
+# -Blind-Stance; stop_stance.py): the walk itself learns to step back into the
+# default stance whenever it stops, so the kick needs no stance gate and every
+# kick ends ready for the next. That changes the walk, so here, unlike every
+# kick step before, the whole actor trains (the hidden layers are shared by
+# both modes: the walk cannot change alone). drift_v1 (research notes 2)
+# showed our walk reward does not pin Booster's gait, so an anchor holds it:
+# a behaviour-cloning loss towards the start actor's mean action (ActionAnchor),
+# on walking steps (command not 0) and kick steps in full, and not at all while
+# the walk is asked to stand: there the stop-stance rewards decide. Kick steps
+# at 0.1 (run stance_v1) lost the aim within 250 iterations (aim slope 0.79 ->
+# 0.41, suc@0.5 43 -> 32 %): walk steps are most of the batch and move the
+# shared layers, so the kick needs the same hold as the walk. The action std stays the start's (the
+# kick_walk_v1 lesson: in walk steps the entropy bonus only pushes it up).
+STANCE_START = POLICIES / "k1_Kick_Blind_Aim_Sim2real.pt"
+ANCHOR_COEF = 2.0  # $K1_ANCHOR_COEF
+ANCHOR_KICK_WEIGHT = 1.0
+
+
+def stance_start_checkpoint() -> str:
+    """$K1_KICK_INIT, else the deployed blind kick (STANCE_START)."""
+    return os.environ.get("K1_KICK_INIT", str(STANCE_START))
+
+
+def walk_command_columns() -> slice:
+    """Where the newest frame's velocity command sits in the actor's walk
+    group (HISTORY frames of 69, oldest first; mdp.booster_frame's order:
+    gyro 3, gravity 3, command 3, ...)."""
+    from k1_contract import HISTORY
+
+    start = (HISTORY - 1) * 69 + 6
+    return slice(start, start + 3)
+
+
+class ActionAnchor:
+    """A behaviour-cloning loss towards a frozen copy of the start actor,
+    plugged into rsl_rl PPO's symmetry hook (PPO.update adds
+    ``mirror_loss_coeff * compute_loss(...)`` to its loss and logs it as
+    "symmetry"; KickStancePPO.update renames it "anchor").
+
+    Per sample: mean over the 20 actions of (mean - reference mean)^2, in
+    action units (0.25 rad each), weighted 1 for walk steps with a command,
+    kick_weight for kick steps, 0 for walk steps asked to stand."""
+
+    use_mirror_loss = True
+
+    def __init__(self, actor: torch.nn.Module, coef: float, kick_weight: float):
+        import copy
+
+        self.reference = copy.deepcopy(actor).eval()
+        for p in self.reference.parameters():
+            p.requires_grad_(False)
+        self.mirror_loss_coeff = coef
+        self.kick_weight = kick_weight
+        self.command = walk_command_columns()
+
+    def augment_batch(self, batch, original_batch_size: int) -> None:
+        del batch, original_batch_size
+
+    def weights(self, obs) -> torch.Tensor:
+        kick = obs["mode"][:, -1] > 0.5
+        moving = obs["actor"][:, self.command].abs().amax(dim=-1) > 0.0
+        one = torch.ones_like(kick, dtype=torch.float)
+        return torch.where(kick, self.kick_weight * one, torch.where(moving, one, 0.0 * one))
+
+    def compute_loss(self, actor, batch, original_batch_size: int) -> torch.Tensor:
+        obs = batch.observations[:original_batch_size]
+        with torch.no_grad():
+            reference = self.reference(obs)
+        mean = actor.output_mean[:original_batch_size]  # PPO.update's forward on this batch
+        return (self.weights(obs) * (mean - reference).square().mean(dim=-1)).mean()
+
+
+class KickStanceCriticWarmupPPO(CriticOnlyPPO):
+    """Step 1: the start actor frozen (k1_walk.pt in walk mode, the blind
+    kick in kick mode), a critic warmed on the stop-stance episodes: its walk
+    part from critic_v1, its kick part from 0, as the blind kick's own
+    warm-up. Not the start checkpoint's critic: it only ever saw kicks from
+    the reset stand, and on kicks that begin right after a walk it
+    extrapolates to values of -10^4 (plain MuJoCo, 2026-12-26; critic_v1's
+    walk part with a zero kick part stays within +-50), which blew the
+    value loss up to 10^5 on the first try."""
+
+    def __init__(self, actor, critic, storage, **kwargs):
+        _require_blind_setup()
+        super().__init__(actor, critic, storage, **kwargs)  # actor frozen
+        load_gated_actor(self.actor, stance_start_checkpoint())
+        load_critic(self.critic)  # critic_v1 into the walk part, kick part 0
+
+    @staticmethod
+    def construct_algorithm(obs, env, cfg, device):
+        return PPO.construct_algorithm(obs, env, cfg, device)
+
+
+class KickStancePPO(KickPPO):
+    """Step 2: the whole actor but the std, the anchor, step 1's critic
+    ($K1_KICK_CRITIC, required)."""
+
+    def __init__(self, actor, critic, storage, **kwargs):
+        super().__init__(actor, critic, storage, **kwargs)
+        coef = float(os.environ.get("K1_ANCHOR_COEF", ANCHOR_COEF))
+        self.symmetry = ActionAnchor(self.actor, coef, ANCHOR_KICK_WEIGHT)
+
+    def load_start(self) -> None:
+        critic = _require_blind_setup("K1_KICK_CRITIC")
+        load_gated_actor(self.actor, stance_start_checkpoint())
+        load_critic(self.critic, critic)
+
+    def trained_actor_parameters(self) -> list[torch.nn.Parameter]:
+        std = {id(p) for p in actor_std_parameters(self.actor)}
+        return [p for p in self.actor.parameters() if id(p) not in std]
+
+    def update(self) -> dict[str, float]:
+        losses = super().update()
+        if "symmetry" in losses:
+            losses["anchor"] = losses.pop("symmetry")
+        return losses

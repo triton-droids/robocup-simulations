@@ -20,6 +20,7 @@ was trained with a size 1 ball on a flat floor.
 | `policies/bhuman/*.onnx` | B-Human's K1 walk and kicks (RoboCup 2026), to compare with ours | B-Human (their license), see `policies/bhuman/UPSTREAM.txt` |
 | `bhuman_k1.py` | Runs B-Human's networks in MuJoCo, fed as their robot code feeds them | ours, from B-Human's `WalkingEngine.cpp` |
 | `deploy_sim.py` | Rehearses a `booster_deploy` task in MuJoCo, headless, with the robot's code path; `--hang` welds the trunk (gantry), `--track` prints per-joint tracking and torque | ours |
+| `robot_sim/` | A simulated K1 behind the robot's interface (`/low_state`, `/joint_ctrl`, mode RPC) and stand-ins for `rclpy` / `booster_interface`, so `deploy.py` runs on the Mac exactly as on the robot | ours |
 | `walk_robustness.py` | Booster's walk against B-Human's under latency, friction, mass, gain, push and sensor errors | ours |
 | `k1_ankle.py` | The real ankle's two-motor linkage as torque limits (80 % of peak): table from Booster's parallel model, numpy and torch; `--report` | ours |
 | `sysid/record.py` | Runs on the robot: records `/low_state` and `/joint_ctrl` (subscribes only) for system identification | ours |
@@ -589,6 +590,70 @@ python scripts/deploy.py --task k1_bhuman_kick --exit-mode walking --max-speed 0
 # X, then A, let it stand still, then k
 ```
 
+`k1_kick_blind` (`booster_deploy/tasks/k1_kick/`) is `k1_walk` plus
+`policies/k1_Kick_Blind_Aim_Sim2real.pt` (exported by `k1_export.py` into
+`tasks/k1_kick/models/`), with no perception. It uses the
+`assets/K1/` + `k1_contract.py` setup. When it starts, it prints where to
+place the size 3 ball. Press `k` (or Y on the remote) once the robot has
+stood still for `settle_s` with a zero command; it is ignored while walking
+or kicking. The stance gate then measures the feet. If they are too far
+apart, the robot re-steps (it walks about 0.4 m forward, so move the ball
+again) and waits for the next `k`. After `max_resteps` re-steps the next `k`
+kicks anyway. The kick takes 2.8 s and the robot then walks in place again.
+`stance_gate=False` kicks without measuring the stance (on a gantry the feet
+hang).
+
+`z` on the keyboard (or B on the remote) is the operator's emergency stop,
+for every task. The run ends and the robot goes to damping, whatever
+`--exit-mode` says. For a kick task, deploy_sim places the ball, runs a
+script of steps (`stand:S`, `walk:VX,VY,WZ:S`, `kick:S`, `estop:S`, see
+`deploy_sim.py`) and reports each kick. `--ball-error` misplaces the ball,
+and `--ankle-linkage` cuts the ankles as on the real robot:
+
+```bash
+PYTHONPATH=booster mjlab/.venv/bin/python booster/deploy_sim.py --task k1_kick_blind --handover --ankle-linkage \
+    --video runs/deploy/k1_kick_blind.mp4
+PYTHONPATH=booster mjlab/.venv/bin/python booster/deploy_sim.py --task k1_kick_blind --handover --ankle-linkage \
+    --script "stand:2 walk:0.6,0,0:2 estop:2"
+PYTHONPATH=booster mjlab/.venv/bin/python booster/deploy_sim.py --task k1_kick_blind --hang --track \
+    --set stance_gate=False --script "stand:2 kick:4 stand:1"
+python scripts/deploy.py --task k1_kick_blind --exit-mode walking --max-speed 0.3 --max-yaw 0.5
+# X, then A, let it stand still, place the ball, then k; z or B for the emergency stop
+```
+
+`k1_kick_blind_stance` is the same task with `policies/k1_Kick_Blind_Stance.pt`,
+which also has its own walk and stop, so the kick starts from the stance it
+stops in.
+
+`k1_kick_chase` lets that policy play on its own: it searches for the ball,
+walks behind it, checks that it stands right and kicks. It is written for the
+ball of `/ball_chase/status` (embedded's `humanoid_ball_chase`). Face the goal,
+then press `k` (or Y); `k` again, any stick or an emergency stop ends it.
+`goal_deg` turns the goal direction, `goal_m` makes the goal a point that far
+away, and `kicks_per_press` is the number of kicks (0: until stopped). It has
+only run in simulation so far, and **it is not ready for the robot**: the task
+does not subscribe to `/ball_chase/status` yet (`ball_topic` is unset, so
+`deploy.py` never sees a ball), does not turn the head to the ball, and does
+not follow `/safety/estop`. The same holds for `k1_kick_vision` below.
+`chase_sim.py` runs it in MuJoCo, with the
+ball seen through the robot's own tracker (`booster/ball_chase/`):
+
+```bash
+PYTHONPATH=booster mjlab/.venv/bin/python booster/chase_sim.py --video runs/chase/chase_kick.mp4 \
+    --balls "1.8,0.6 0.3,-1.2 -0.9,0.5"
+PYTHONPATH=booster mjlab/.venv/bin/python booster/chase_sim.py --trials 60 --rough
+```
+
+`k1_kick_vision` is used the same way, with `policies/k1_Kick_Chase.pt`: that
+network is told where the ball is, so it walks the last 1.3 m to it and kicks
+without stopping to line up. It has only run in simulation so far:
+
+```bash
+PYTHONPATH=booster mjlab/.venv/bin/python booster/chase_sim.py --task k1_kick_vision --rough \
+    --video runs/chase/vision_kick.mp4 --balls "1.8,0.6 0.3,-1.2 -0.9,0.5"
+PYTHONPATH=booster mjlab/.venv/bin/python booster/chase_sim.py --task k1_kick_vision --trials 60 --rough
+```
+
 `k1_sysid_chirp` (`booster_deploy/tasks/sysid/`) is for system identification
 and **only for a robot hanging on a gantry**, feet off the ground, someone at
 the emergency stop. No network: it holds `k1_bhuman_walk`'s stand pose and
@@ -607,6 +672,49 @@ PYTHONPATH=booster mjlab/.venv/bin/python booster/deploy_sim.py --task k1_sysid_
 PYTHONPATH=booster mjlab/.venv/bin/python booster/deploy_sim.py --task k1_sysid_chirp --handover --hang --track \
     --set amplitude_scale=0.3 --set joints=legs --set max_freq=4.0
 ```
+
+### Rehearse on a simulated robot
+
+`deploy_sim.py` calls a task's code directly. `robot_sim/` goes one step further: it runs
+the robot's own procedure, with the same command and the same keys. Two terminals take the
+place of the robot and the ssh shell. Terminal A is the robot: a MuJoCo K1 with a size 3
+ball, in real time. It behaves like Booster's firmware: it publishes `/low_state` at 500 Hz,
+takes `/joint_ctrl` in Custom mode, switches PREP / Custom / Damp / Walk over the mode RPC,
+and cuts the ankles by the linkage. Terminal B is the ssh shell: `env.sh` stands in for the
+robot's `~/triton/env.sh`, and `deploy.py` runs unchanged, through the forked inference
+process and the keyboard service it uses on the robot. The Mac has no ROS 2, so the topics
+and the RPC travel over localhost through stand-in `rclpy` / `booster_interface` modules
+(`robot_sim/shim/`).
+
+```bash
+booster/robot_sim/robot_sim.sh            # terminal A: the robot (--hang: on a gantry)
+```
+
+```bash
+source booster/robot_sim/env.sh           # terminal B: as source ~/triton/env.sh on the robot
+python scripts/deploy.py --task k1_kick_blind --exit-mode damping --max-speed 0.3 --max-yaw 0.5
+```
+
+| Terminal B (the operator, as over ssh) | |
+|---|---|
+| `x` | Custom mode, Booster's walk stands the robot |
+| `r` | the task takes over (the remote's A) |
+| `w` / `s`, `a` / `d`, `q` / `e` | forward / back, left / right, turn: 0.1 per press, kept until changed |
+| space | all speeds to zero |
+| `k` | kick (stand still 1 s first) |
+| `z` | emergency stop: damping |
+| Ctrl-C | end, into `--exit-mode` |
+
+| Terminal A (the robot side) | |
+|---|---|
+| `b` | a person places the ball where the kick expects it |
+| Backspace | LT+Back on the remote: the hardware emergency stop, Damp at once |
+| `p` | LT+Start: back to PREP |
+| Ctrl-C | power off |
+
+What still differs from the robot: Python 3.13 and torch 2.14 here (3.10 and 2.9 on the
+robot), localhost UDP instead of DDS, macOS instead of Linux scheduling, MuJoCo physics, no
+PROTECT mode, and shared-memory names shortened for macOS (`shim/macos_compat.py`).
 
 ### Ankle torque: the real two-motor linkage
 

@@ -29,7 +29,7 @@ def _stub(name, **attrs):
 def load_service(devices):
     """remote_control_service with stub evdev listing ``devices`` (name -> abs axes)."""
     ecodes = NS(ABS_X=ABS_X, ABS_Y=ABS_Y, ABS_Z=ABS_Z, ABS_RX=ABS_RX, ABS_RY=ABS_RY,
-                ABS_RZ=ABS_RZ, EV_KEY=EV_KEY, EV_ABS=EV_ABS, BTN_X=307, BTN_A=304, BTN_Y=308)
+                ABS_RZ=ABS_RZ, EV_KEY=EV_KEY, EV_ABS=EV_ABS, BTN_X=307, BTN_A=304, BTN_Y=308, BTN_B=305)
 
     class InputDevice:
         def __init__(self, path):

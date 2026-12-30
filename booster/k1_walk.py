@@ -188,7 +188,9 @@ class K1KickPolicy(K1WalkPolicy):
     """A gated kick policy from k1_mjlab (Booster-K1-Kick checkpoint).
 
     Walk mode runs k1_walk.pt itself (the gated network's walk part is its
-    weights, unchanged). Kick mode feeds the network what it was trained on
+    weights, unchanged), or, for a policy whose walk trained on (key
+    "own_walk", Booster-K1-Kick-Blind-Stance), the network's own walk mode.
+    Kick mode feeds the network what it was trained on
     (k1_mjlab/kick.py, env_cfg.make_k1_kick_env_cfg): the walk frames with a
     zero command, the 129 kick observations, and the mode one-hot [0, 1]; the
     gated first layer adds the kick weights' part. The clip plays one frame
@@ -200,8 +202,9 @@ class K1KickPolicy(K1WalkPolicy):
         from k1_mjlab.kick_clip import TRACKED_BODIES, KickClip
 
         super().__init__(walk_checkpoint)
-        state = torch.load(checkpoint, map_location="cpu", weights_only=False)["actor_state_dict"]
-        self.weights = {k: v.float() for k, v in state.items()}
+        full = torch.load(checkpoint, map_location="cpu", weights_only=False)
+        self.own_walk = bool(full.get("own_walk", False))
+        self.weights = {k: v.float() for k, v in full["actor_state_dict"].items()}
         self.clip = KickClip(policy_clip(checkpoint), JOINTS, [], TRACKED_BODIES, "cpu")  # the policy's own
         self.future = FUTURE_FRAMES
         self.policy_ids = torch.as_tensor(POLICY_TO_MJ)
@@ -282,18 +285,21 @@ class K1KickPolicy(K1WalkPolicy):
 
     def infer(self, data: mujoco.MjData, history: torch.Tensor) -> torch.Tensor:
         if not self.kicking:
+            if self.own_walk:  # the network's walk mode (gate 0)
+                return self.gated_forward(history[None], None)[0]
             return self.actor(history)  # k1_walk.pt itself
         f32 = lambda x: torch.as_tensor(x, dtype=torch.float32)[None]  # noqa: E731
         ball_pos = data.qpos[NQ:NQ + 3] if self.physical_ball else self.virtual_ball
         kick = self.kick_observation(f32(data.qpos[:3]), f32(data.qpos[3:7]), f32(ball_pos))
         return self.gated_forward(history[None], kick)[0]
 
-    def gated_forward(self, walk: torch.Tensor, kick: torch.Tensor) -> torch.Tensor:
+    def gated_forward(self, walk: torch.Tensor, kick: torch.Tensor | None) -> torch.Tensor:
         """gated.py's network in kick mode (gate 1): the walk part plus the
         kick part in the first layer, then the shared layers, mean action."""
         w = self.weights
         h = walk @ w["mlp.0.loco.weight"].T + w["mlp.0.loco.bias"]
-        h = h + kick @ w["mlp.0.kick.weight"].T + w["mlp.0.kick_bias"]
+        if kick is not None:  # None: walk mode, gate 0
+            h = h + kick @ w["mlp.0.kick.weight"].T + w["mlp.0.kick_bias"]
         for i in (2, 4, 6):
             h = torch.nn.functional.elu(h) @ w[f"mlp.{i}.weight"].T + w[f"mlp.{i}.bias"]
         return h
