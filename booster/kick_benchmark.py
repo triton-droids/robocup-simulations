@@ -351,7 +351,8 @@ def run_trial(job: dict) -> dict:
     if ours and job["stance_gate"]:
         from k1_mjlab import stance_gate as G
 
-        while abs(K.stance_error_now(model, data, pol)) > G.STANCE_TOL and result["resteps"] < G.MAX_RESTEPS:
+        pol.model = model  # request_kick() is not used here
+        while abs(pol.stance_error(data)) > G.STANCE_TOL and result["resteps"] < G.MAX_RESTEPS:
             result["resteps"] += 1
             for i in range(round(G.RESTEP_TOTAL_S / POLICY_DT)):
                 step((G.restep_vx(i * POLICY_DT), 0.0, 0.0))

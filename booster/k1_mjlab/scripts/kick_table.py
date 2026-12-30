@@ -291,7 +291,8 @@ def _bhuman_run(job: dict) -> dict:
 
 
 def _mujoco_run(job: dict) -> dict:
-    """One plain-MuJoCo kick: walk, stop, (stance gate,) kick, stand.
+    """One plain-MuJoCo kick: walk, then the policy's kick sequence
+    (K1KickPolicy.request_kick: stop, stance gate if asked, kick), stand.
     fell, speed_at_kick, resteps, stance_error (|.| at the kick, m) and,
     with a ball, hit, ball_speed (peak), dir_error_deg (nan when it moved
     under 5 cm)."""
@@ -317,37 +318,34 @@ def _mujoco_run(job: dict) -> dict:
     def down() -> bool:
         return K.projected_gravity(data.qpos[3:7].astype(np.float32))[2] > tilt_limit or data.qpos[2] < 0.30
 
-    for steps, cmd in ((round(job["walk_s"] / K.POLICY_DT), (vx, 0.0, 0.0)),
-                       (round(job["stop_s"] / K.POLICY_DT), (0.0, 0.0, 0.0))):
-        for _ in range(steps):
-            K.pd_step(model, data, policy.step(data, cmd))
-    resteps, err = 0, nan
-    if job["stance_gate"]:
-        resteps, err = K.stance_gate_steps(model, data, policy)
-    else:
-        from k1_mjlab import stance_gate as G
-
-        feet = [model.body(b).id for b in G.FEET]
-        err = float(G.stance_error(data.xpos[feet[0]], data.xpos[feet[1]], data.qpos[3:7],
-                                   G.clip_stance_dx(policy.clip)))
-    result.update(speed_at_kick=float(np.linalg.norm(data.qvel[:2])), resteps=resteps, stance_error=abs(err))
-    if down():
-        return result
-    policy.start_kick(model, data)
-    q = policy.align_quat[0]
-    kick_dir = policy.clip.bearing_w + math.atan2(2 * q[0] * q[3], 1 - 2 * q[3] ** 2)
-    start = data.qpos[K.NQ:K.NQ + 2].copy()
-    peak = 0.0
-    for _ in range(policy.clip.num_frames + round(after_s / K.POLICY_DT)):
-        K.pd_step(model, data, policy.step(data, (0.0, 0.0, 0.0)))
+    for _ in range(round(job["walk_s"] / K.POLICY_DT)):
+        K.pd_step(model, data, policy.step(data, (vx, 0.0, 0.0)))
+    # The policy's own kick sequence: stop stop_s, (stance gate,) kick.
+    policy.stance_gate = job["stance_gate"]
+    policy.last_stance_error = nan  # the policy is reused between jobs
+    policy.request_kick(model, data, settle=job["stop_s"])
+    result.update(speed_at_kick=nan, resteps=0, stance_error=nan)
+    start, kick_dir, peak = None, nan, 0.0
+    steps_after = round(after_s / K.POLICY_DT)
+    while policy.busy or steps_after > 0:
+        if not policy.busy:
+            steps_after -= 1
+        target = policy.step(data, (0.0, 0.0, 0.0))
+        if policy.kicking and policy.clip_t == 1:  # the kick began in this step
+            q = policy.align_quat[0]
+            kick_dir = policy.clip.bearing_w + math.atan2(2 * q[0] * q[3], 1 - 2 * q[3] ** 2)
+            start = data.qpos[K.NQ:K.NQ + 2].copy()
+            result["speed_at_kick"] = float(np.linalg.norm(data.qvel[:2]))
+        K.pd_step(model, data, target)
         if down():
             break
-        if ball and np.linalg.norm(data.qpos[K.NQ:K.NQ + 2] - start) > 0.01:
+        if ball and start is not None and np.linalg.norm(data.qpos[K.NQ:K.NQ + 2] - start) > 0.01:
             result["hit"] = True
             peak = max(peak, float(np.linalg.norm(data.qvel[K.NV:K.NV + 2])))
     else:
         result["fell"] = False
-    if ball:
+    result.update(resteps=policy.resteps, stance_error=abs(policy.last_stance_error))
+    if ball and start is not None:
         travel = data.qpos[K.NQ:K.NQ + 2] - start
         if result["hit"]:
             result["ball_speed"] = peak
