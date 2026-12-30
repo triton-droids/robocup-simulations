@@ -794,6 +794,15 @@ def k1_3v3(run: antioch.ScenarioRun,
     def reset_kickoff():
         nonlocal last_kick_t, stall_logged, kickoff_t
         for p in players:
+            if p.skill == "getup":
+                # Referee reset teleports the robot home upright, so an
+                # unfinished get-up here is interrupted, not failed.
+                # Logging only; behavior unchanged.
+                events.append({"t": round(time_s, 2),
+                               "event": "getup_interrupted",
+                               "robot": p.name,
+                               "tries": p.getup.tries,
+                               "time_s": round(p.getup.time, 2)})
             p.reset_home()
         reset_ball()
         last_kick_t, stall_logged, kickoff_t = time_s, False, time_s
