@@ -888,6 +888,29 @@ def k1_3v3(run: antioch.ScenarioRun,
                                 "ball": [round(float(v), 3)
                                          for v in ball_pos[:2]],
                                 "want_deg": round(math.degrees(want), 1),
+                                # Heading/ball-position logging only
+                                # (23:35 check): test whether a bkick
+                                # heading gate would cut OOB next.
+                                "yaw_deg": round(math.degrees(p.yaw), 1),
+                                "heading_err_deg": round(math.degrees(
+                                    abs(wrap(want - p.yaw))), 1),
+                                "heading_signed_deg": round(math.degrees(
+                                    wrap(want - p.yaw)), 1),
+                                "ball_rel_robot": [round(float(v), 3)
+                                    for v in (
+                                        np.dot(ball_pos[:2] - p.pos,
+                                               [math.cos(p.yaw),
+                                                math.sin(p.yaw)]),
+                                        np.dot(ball_pos[:2] - p.pos,
+                                               [-math.sin(p.yaw),
+                                                math.cos(p.yaw)]))],
+                                "ball_dist_m": round(float(ball_dist), 3),
+                                "ball_speed_req": round(float(ball_speed), 3),
+                                "dribble_t_s": round(float(dribble_t), 2),
+                                "dist_goal_m": round(float(dist_goal), 3),
+                                "target_dist_m": round(float(
+                                    np.linalg.norm(
+                                        target_point - ball_pos[:2])), 3),
                                 "contaminated": False, "max_speed": 0.0,
                                 "strike_deg": None, "due": time_s + 2.8})
                             events.append({"t": round(time_s, 2),
