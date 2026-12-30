@@ -1,5 +1,9 @@
 # robocup-simulations
 
+**Before you start**, read the newest `AGENT_PLS_READ.md` (who is doing what, on which branch):
+`git fetch origin && git show origin/docs/agent-pls-read:AGENT_PLS_READ.md`. **Every push updates
+it**, signed with your GitHub username, agent and model; the file says how.
+
 Read `README.md` for setup and `docs/protomotions.md` before touching `third-party/`.
 
 On a new computer, or before working on the Booster K1: follow `docs/new-machine-setup.md`
