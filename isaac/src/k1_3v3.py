@@ -346,6 +346,7 @@ class Player:
         self.skill = None            # None | "getup" | "ball"
         self.ball_skill = None       # "dribble" | "kick" (BKick)
         self.ball_want, self.ball_kind = 0.0, "shot"
+        self.bkick_want_latch = None  # redirected timeout pass dir
         self.ball_since, self.bkick_at = 0.0, None
         self.blend_left, self.blend_in = 0, True
         self.getup = None
@@ -403,6 +404,7 @@ class Player:
         self.ball_skills.start(q, float(lp[2]), float(rp[2]))
         self.skill, self.ball_skill = "ball", skill
         self.ball_since, self.bkick_at = time_s, None
+        self.bkick_want_latch = None
         self.blend_left = round(BLEND_S / 0.02)
         self.blend_in = True
 
@@ -412,6 +414,7 @@ class Player:
             self.blend_left = round(BLEND_S / 0.02)
             self.blend_in = False
             self.skill = None  # blend-out handled in step_policy
+            self.bkick_want_latch = None
 
     def _write_gains(self, kp, kd):
         """Switch implicit-actuator PD gains (B-Human vs Booster).
@@ -701,7 +704,9 @@ def k1_3v3(run: antioch.ScenarioRun,
            bkick_ball_dist_lo_m: float = antioch.param(
                0.0, ge=0.0, le=1.5),
            bkick_ball_dist_hi_m: float = antioch.param(
-               99.0, ge=0.2, le=99.0)) -> None:
+               99.0, ge=0.2, le=99.0),
+           bkick_timeout_pass_dist_m: float = antioch.param(
+               99.0, ge=1.0, le=99.0)) -> None:
     """6 K1s, scripted 3v3, referee/metrics parity with MuJoCo sim3v3."""
     import json
     import numpy as np
@@ -863,6 +868,12 @@ def k1_3v3(run: antioch.ScenarioRun,
                 ball_speed = float(np.linalg.norm(ball_vel[:2]))
                 p.ball_want = want
                 p.ball_kind = "pass" if passing else "shot"
+                if p.bkick_want_latch is not None:
+                    # Latched redirected timeout pass: keep the
+                    # pass direction through the kick swing instead
+                    # of reverting to the goal want next tick.
+                    p.ball_want = p.bkick_want_latch
+                    p.ball_kind = "pass"
                 if p.skill == "ball":
                     dribble_t = time_s - p.ball_since
                     if ball_dist > 1.9 or dribble_t > 8.0:
@@ -913,11 +924,41 @@ def k1_3v3(run: antioch.ScenarioRun,
                                 and shot_heading_ok
                                 and time_s >= kick_lock_until
                                 and ball_speed < 1.5):
+                            # Pass-instead-of-forced-shot (03:35
+                            # check): window gate was rejected
+                            # (OOB 24->26), and timeout far shots
+                            # are the majority of shots with large
+                            # |err|. Redirect a timeout shot from
+                            # beyond bkick_timeout_pass_dist_m to
+                            # the support mate instead of holding
+                            # the ball longer. Direction only (same
+                            # BKick speed); latched through the
+                            # swing. Default 99 = old behavior.
+                            redirected = (
+                                not passing and not in_range
+                                and dribble_t > bkick_timeout_s
+                                and dist_goal
+                                > bkick_timeout_pass_dist_m
+                                and bool(support))
+                            eff_want, eff_target = want, target_point
+                            eff_passing = passing
+                            if redirected:
+                                eff_target = support[0].pos + np.array(
+                                    [attack * 0.4, 0.0])
+                                eff_target[1] = np.clip(
+                                    eff_target[1], -1.8, 1.8)
+                                eff_want = math.atan2(
+                                    eff_target[1] - ball_pos[1],
+                                    eff_target[0] - ball_pos[0])
+                                p.bkick_want_latch = eff_want
+                                p.ball_want = eff_want
+                                p.ball_kind = "pass"
+                                eff_passing = True
                             p.ball_skill = "kick"
                             p.bkick_at = time_s
                             p.bkicks += 1
                             p.kicks += 1
-                            if passing:
+                            if eff_passing:
                                 p.passes += 1
                             else:
                                 possession = 1 - p.team
@@ -931,15 +972,17 @@ def k1_3v3(run: antioch.ScenarioRun,
                                 "power": 1.0,
                                 "ball": [round(float(v), 3)
                                          for v in ball_pos[:2]],
-                                "want_deg": round(math.degrees(want), 1),
+                                "want_deg": round(
+                                    math.degrees(eff_want), 1),
+                                "redirected": bool(redirected),
                                 # Heading/ball-position logging only
                                 # (23:35 check): test whether a bkick
                                 # heading gate would cut OOB next.
                                 "yaw_deg": round(math.degrees(p.yaw), 1),
                                 "heading_err_deg": round(math.degrees(
-                                    abs(wrap(want - p.yaw))), 1),
+                                    abs(wrap(eff_want - p.yaw))), 1),
                                 "heading_signed_deg": round(math.degrees(
-                                    wrap(want - p.yaw)), 1),
+                                    wrap(eff_want - p.yaw)), 1),
                                 "ball_rel_robot": [round(float(v), 3)
                                     for v in (
                                         np.dot(ball_pos[:2] - p.pos,
@@ -954,7 +997,7 @@ def k1_3v3(run: antioch.ScenarioRun,
                                 "dist_goal_m": round(float(dist_goal), 3),
                                 "target_dist_m": round(float(
                                     np.linalg.norm(
-                                        target_point - ball_pos[:2])), 3),
+                                        eff_target - ball_pos[:2])), 3),
                                 "contaminated": False, "max_speed": 0.0,
                                 "strike_deg": None, "due": time_s + 2.8})
                             events.append({"t": round(time_s, 2),
@@ -1357,6 +1400,8 @@ def k1_3v3(run: antioch.ScenarioRun,
         "bkick_timeout_s": float(bkick_timeout_s),
         "bkick_ball_dist_lo_m": float(bkick_ball_dist_lo_m),
         "bkick_ball_dist_hi_m": float(bkick_ball_dist_hi_m),
+        "bkick_timeout_pass_dist_m": float(
+            bkick_timeout_pass_dist_m),
         "robots": {p.name: {"kicks": p.kicks, "passes": p.passes,
                             "falls": p.falls, "resets": p.resets,
                             "getup_attempts": p.getup_attempts,
