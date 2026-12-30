@@ -706,7 +706,9 @@ def k1_3v3(run: antioch.ScenarioRun,
            bkick_ball_dist_hi_m: float = antioch.param(
                99.0, ge=0.2, le=99.0),
            bkick_timeout_pass_dist_m: float = antioch.param(
-               99.0, ge=1.0, le=99.0)) -> None:
+               99.0, ge=1.0, le=99.0),
+           shepherd_y_m: float = antioch.param(
+               2.3, ge=0.5, le=2.9)) -> None:
     """6 K1s, scripted 3v3, referee/metrics parity with MuJoCo sim3v3."""
     import json
     import numpy as np
@@ -834,7 +836,12 @@ def k1_3v3(run: antioch.ScenarioRun,
                 face_ball = math.atan2(ball_pos[1] - p.pos[1],
                                        ball_pos[0] - p.pos[0])
                 return goto(p, contain_point, face_ball, 0.7, avoid)
-            if abs(ball_pos[1]) > FIELD_Y - 0.7:
+            # Infield shepherd (06:35 check): redirect the dribble/
+            # kick target infield once |ball_y| exceeds shepherd_y_m.
+            # Default 2.3 = FIELD_Y - 0.7, the old behavior; earlier
+            # trigger (1.5) tests whether wide starting positions
+            # drive sideline OOB (timeout3.5: 22/30 OOB sideline).
+            if abs(ball_pos[1]) > shepherd_y_m:
                 target_point = np.array([ball_pos[0] + attack * 1.5, 0.0])
             # Desired ball direction vs robot heading: Isaac kick sends
             # the ball ~aim_bias_deg left of heading at aim 0 (batch5,
@@ -1402,6 +1409,7 @@ def k1_3v3(run: antioch.ScenarioRun,
         "bkick_ball_dist_hi_m": float(bkick_ball_dist_hi_m),
         "bkick_timeout_pass_dist_m": float(
             bkick_timeout_pass_dist_m),
+        "shepherd_y_m": float(shepherd_y_m),
         "robots": {p.name: {"kicks": p.kicks, "passes": p.passes,
                             "falls": p.falls, "resets": p.resets,
                             "getup_attempts": p.getup_attempts,
