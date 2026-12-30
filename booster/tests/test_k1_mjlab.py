@@ -14,6 +14,7 @@ import k1_walk
 import mujoco
 import numpy as np
 import torch
+from k1_ankle import SERIAL_FORCERANGE
 from k1_contract import (
     ACTION_FILTER,
     CHECKPOINT,
@@ -24,6 +25,7 @@ from k1_contract import (
     KP,
     POLICY_JOINTS,
 )
+from k1_mjlab.ankle_actuator import ANKLE_JOINTS, AnkleLinkageActuatorCfg
 from k1_mjlab.critic_only import load_booster_actor
 from k1_mjlab.env_cfg import make_k1_walk_env_cfg
 from k1_mjlab.mdp import FRAME_SIZE
@@ -42,9 +44,17 @@ class RobotTest(unittest.TestCase):
         gains = {}
         for actuator in entity.actuators:
             for name in actuator.target_names:
-                gains[name] = (actuator.cfg.stiffness, actuator.cfg.damping, actuator.cfg.effort_limit)
+                if isinstance(actuator.cfg, AnkleLinkageActuatorCfg):
+                    gains[name] = actuator.cfg.gains[name]
+                else:
+                    gains[name] = (actuator.cfg.stiffness, actuator.cfg.damping,
+                                   actuator.cfg.effort_limit)
         for name, kp, kd, limit in zip(JOINTS, KP, KD, EFFORT_LIMIT):
             self.assertEqual(gains[name], (kp, kd, limit), name)
+        # The ankles' MuJoCo forcerange must not clip before the linkage limit does.
+        for name in ANKLE_JOINTS:
+            i = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_ACTUATOR, name)
+            self.assertGreaterEqual(model.actuator_forcerange[i, 1], SERIAL_FORCERANGE)
 
 
 class EnvTest(unittest.TestCase):
@@ -83,6 +93,43 @@ class EnvTest(unittest.TestCase):
         command = env.command_manager.get_command("twist")[0].numpy()
         expected = policy.observation(mj, command)
         np.testing.assert_allclose(frame, expected, atol=1e-5)
+
+    def test_ankle_actuator_applies_the_linkage(self):
+        """At the stand pose a small demand passes unchanged, a large roll demand stops at
+        the 15 N m per-joint cap, and pitch and roll loaded together are cut by the shared
+        motors exactly as k1_ankle's numpy version cuts them."""
+        from k1_ankle import limit_ankle
+        from k1_mjlab.ankle_actuator import AnkleLinkageActuator
+        from mjlab.actuator.actuator import ActuatorCmd
+
+        robot = self.env.scene["robot"]
+        act = next(a for a in robot.actuators if isinstance(a, AnkleLinkageActuator))
+        names = list(act.target_names)
+        n = len(names)
+        pos = torch.zeros(2, n)
+        pos[:, names.index("left_ankle_pitch_joint")] = -0.25
+        target = pos.clone()
+        target[0, names.index("left_ankle_roll_joint")] = 1.0  # 65 N m of roll demand: capped
+        target[1, names.index("left_ankle_roll_joint")] = 0.05  # 3.25 N m: passes
+        z = torch.zeros(2, n)
+        tau = act.compute(ActuatorCmd(position_target=target, velocity_target=z,
+                                      effort_target=z, pos=pos, vel=z))
+        roll = names.index("left_ankle_roll_joint")
+        pitch = names.index("left_ankle_pitch_joint")
+        self.assertAlmostEqual(float(tau[1, roll]), 65.0 * 0.05, places=3)
+        # Per-joint cap 15 N m, then the linkage: the motors at 80 % allow ~24 N m pure roll,
+        # so here the per-joint cap binds; the linkage must not raise it.
+        self.assertLessEqual(float(tau[0, roll].abs()), 15.0 + 1e-4)
+        # Both axes loaded at their per-joint caps: the shared motors bind.
+        target2 = pos.clone()
+        target2[:, pitch] = -0.25 + 1.0  # 65 N m pitch demand -> cap 24
+        target2[:, roll] = 1.0           # 65 N m roll demand -> cap 15
+        tau2 = act.compute(ActuatorCmd(position_target=target2, velocity_target=z,
+                                       effort_target=z, pos=pos, vel=z))
+        ref_p, ref_r = limit_ankle("left", 24.0, 15.0, -0.25, 0.0)
+        self.assertAlmostEqual(float(tau2[0, pitch]), float(ref_p), places=3)
+        self.assertAlmostEqual(float(tau2[0, roll]), float(ref_r), places=3)
+        self.assertLess(float(ref_r), 15.0)  # the linkage really cut it
 
     def test_history_is_oldest_first_and_repeats_first_frame(self):
         obs, _ = self.env.reset()

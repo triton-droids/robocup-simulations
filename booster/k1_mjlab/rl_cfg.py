@@ -146,3 +146,14 @@ def make_k1_kick_aim_rl_cfg() -> RslRlOnPolicyRunnerCfg:
     cfg.experiment_name = "k1_kick_aim"
     cfg.max_iterations = 5000
     return cfg
+
+
+def make_k1_kick_match_rl_cfg() -> RslRlOnPolicyRunnerCfg:
+    """Match kick (kick_train.KickMatchPPO): Aim's settings from the aimed
+    kick (k1_kick_aim.pt), on a size 3 ball, aim +-30 deg, and robot domain
+    randomization (env_cfg.ROBOT_DR), 3000 iterations."""
+    cfg = make_k1_kick_aim_rl_cfg()
+    cfg.algorithm.class_name = "k1_mjlab.kick_train:KickMatchPPO"
+    cfg.experiment_name = "k1_kick_match"
+    cfg.max_iterations = 3000
+    return cfg

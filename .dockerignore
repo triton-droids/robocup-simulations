@@ -1,0 +1,6 @@
+# Local-only folders (all gitignored) that Antioch would otherwise count as project source.
+logs/
+runs/
+mjlab/
+.venv*/
+venv/

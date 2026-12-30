@@ -288,6 +288,86 @@ BALL_MASS_SCALE = (0.9, 1.1)
 BALL_ROLLING_FRICTION_SCALE = (0.7, 1.3)
 
 
+# Robot domain randomization (robot_dr). Joint friction (N m, frictionloss)
+# brackets the per-joint values fitted on the gantry chirp (sysid/fit.json,
+# 2026-12-23: hip pitch 1.0-1.3, knee 0.85, ankle pitch 0.7-0.8, hip roll
+# 0.47, hip yaw 0.4-1.4, ankle roll 0.25-0.35); the MJCF has none. That fit's
+# gains, damping and latency hit their bounds, so those get plain ranges.
+JOINT_FRICTION = {
+    r".*_hip_pitch_joint": (0.3, 1.5),
+    r".*_knee_pitch_joint": (0.3, 1.2),
+    r".*_ankle_pitch_joint": (0.2, 1.0),
+    r".*_hip_roll_joint": (0.1, 0.8),
+    r".*_hip_yaw_joint": (0.1, 1.5),
+    r".*_ankle_roll_joint": (0.05, 0.5),
+    r"(aa)?(head|left_shoulder|right_shoulder|left_elbow|right_elbow).*": (0.0, 0.3),
+}
+DELAY_STEPS = (0, 10)  # physics steps of 2 ms: 0-20 ms
+KP_SCALE = KD_SCALE = (0.9, 1.1)
+TRUNK_MASS_SCALE = (0.9, 1.15)
+TRUNK_COM = {0: (-0.02, 0.02), 1: (-0.02, 0.02), 2: (-0.03, 0.03)}  # m
+ENCODER_BIAS = (-0.01, 0.01)  # rad
+FOOT_FRICTION = (0.5, 1.2)
+PUSH_INTERVAL_S = (2.0, 4.0)
+PUSH_VELOCITY = {"x": (-0.3, 0.3), "y": (-0.3, 0.3), "roll": (-0.2, 0.2),
+                 "pitch": (-0.2, 0.2), "yaw": (-0.3, 0.3)}
+
+
+def add_robot_dr(cfg: ManagerBasedRlEnvCfg) -> None:
+    """The robot_dr events (constants above). Friction, gains and foot
+    friction are redrawn every episode; mass, COM and encoder bias once."""
+    from mjlab.envs.mdp import dr
+    from mjlab.managers.event_manager import EventTermCfg
+    from mjlab.managers.scene_entity_config import SceneEntityCfg
+
+    from k1_mjlab.robot import FOOT_GEOMS
+
+    cfg.scene.entities["robot"] = k1_robot_cfg(delay_steps=DELAY_STEPS, foot_priority=True)
+    for i, (pattern, ranges) in enumerate(JOINT_FRICTION.items()):
+        cfg.events[f"joint_friction_{i}"] = EventTermCfg(
+            mode="reset",
+            func=dr.joint_friction,
+            params={"asset_cfg": SceneEntityCfg("robot", joint_names=(pattern,)),
+                    "operation": "abs", "ranges": ranges},
+        )
+    cfg.events["pd_gains"] = EventTermCfg(
+        mode="reset",
+        func=dr.pd_gains,
+        params={"asset_cfg": SceneEntityCfg("robot"), "kp_range": KP_SCALE,
+                "kd_range": KD_SCALE, "operation": "scale"},
+    )
+    cfg.events["foot_friction"] = EventTermCfg(
+        mode="reset",
+        func=dr.geom_friction,
+        params={"asset_cfg": SceneEntityCfg("robot", geom_names=FOOT_GEOMS),
+                "operation": "abs", "ranges": FOOT_FRICTION, "axes": [0],
+                "shared_random": True},
+    )
+    cfg.events["trunk_mass"] = EventTermCfg(
+        mode="startup",
+        func=dr.pseudo_inertia,  # mass and inertia together: e^(2 alpha)
+        params={"asset_cfg": SceneEntityCfg("robot", body_names=(TRUNK,)),
+                "alpha_range": tuple(0.5 * math.log(x) for x in TRUNK_MASS_SCALE)},
+    )
+    cfg.events["trunk_com"] = EventTermCfg(
+        mode="startup",
+        func=dr.body_com_offset,
+        params={"asset_cfg": SceneEntityCfg("robot", body_names=(TRUNK,)),
+                "operation": "add", "ranges": TRUNK_COM},
+    )
+    cfg.events["encoder_bias"] = EventTermCfg(
+        mode="startup",
+        func=dr.encoder_bias,
+        params={"asset_cfg": SceneEntityCfg("robot"), "bias_range": ENCODER_BIAS},
+    )
+    cfg.events["push_robot"] = EventTermCfg(
+        mode="interval",
+        interval_range_s=PUSH_INTERVAL_S,
+        func=envs_mdp.push_by_setting_velocity,
+        params={"velocity_range": PUSH_VELOCITY},
+    )
+
+
 def make_k1_kick_env_cfg(
     play: bool = False,
     kick_probability: float = 0.0,
@@ -300,6 +380,9 @@ def make_k1_kick_env_cfg(
     physical_ball: bool = True,
     shooting_ramp_steps: int | None = None,
     clip_file: str | None = None,
+    robot_dr: bool = False,
+    aim_range: float | None = None,
+    blind_probability: float = 0.0,
 ):
     """The walk environment plus a ball, a task mode with its kick clip, and
     the gated kick observations, rewards and terminations (kick.py).
@@ -330,6 +413,15 @@ def make_k1_kick_env_cfg(
     failures in kick mode only (kick_rewards.py).
 
     clip_file: the kick clip (default kick.DEFAULT_KICK_CLIP).
+
+    robot_dr: randomize the robot for sim-to-real (ROBOT_DR below): 0-20 ms
+    actuator delay, joint friction around the gantry sysid fit, PD gains,
+    trunk mass and COM, encoder bias, foot-floor friction (feet get contact
+    priority so it takes effect), and small pushes. aim_range: the kick
+    aim's range in radians, +-aim_range (kick.TaskModeCommandCfg.aim_range).
+    blind_probability: the share of kicks whose actor is told the ball lies
+    at the clip's nominal spot instead of where it is
+    (kick.TaskModeCommandCfg.blind_probability): the kick with no perception.
 
     shooting_ramp_steps: the paper's Stage 3. Adds the shooting terms
     ("kick_shoot_*", kick_rewards.SHOOTING_TERMS), gated to kick mode, their
@@ -362,6 +454,11 @@ def make_k1_kick_env_cfg(
     )
     if clip_file is not None:
         cfg.commands["task"].clip_file = str(clip_file)
+    if aim_range is not None:
+        cfg.commands["task"].aim_range = aim_range
+    cfg.commands["task"].blind_probability = blind_probability
+    if robot_dr:
+        add_robot_dr(cfg)
     if walk_before_kick_s is not None:
         cfg.commands["task"].start_frames = (0, 0)  # the whole stance to settle in
     if speed_curriculum or walk_speed_level is not None:
@@ -408,11 +505,11 @@ def make_k1_kick_env_cfg(
     # The noise is added inside the term, before the gate (kick.py).
     actor_noise = {} if play else {"ball_pos_b": BALL_POS_NOISE}
 
-    def group(terms, noise):
+    def group(terms, noise, actor=False):
         return ObservationGroupCfg(
             terms={
                 name: ObservationTermCfg(
-                    func=gated_kick_obs, params={"name": name, "noise": noise.get(name, 0.0)}
+                    func=gated_kick_obs, params={"name": name, "noise": noise.get(name, 0.0), "actor": actor}
                 )
                 for name, _ in terms
             },
@@ -420,7 +517,7 @@ def make_k1_kick_env_cfg(
             enable_corruption=False,
         )
 
-    cfg.observations["actor_kick"] = group(KICK_ACTOR_TERMS, actor_noise)
+    cfg.observations["actor_kick"] = group(KICK_ACTOR_TERMS, actor_noise, actor=True)
     cfg.observations["critic_kick"] = group(KICK_ACTOR_TERMS + KICK_CRITIC_EXTRA_TERMS, {})
     cfg.observations["mode"] = ObservationGroupCfg(
         terms={"task_mode": ObservationTermCfg(func=task_mode)},

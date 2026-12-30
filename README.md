@@ -19,6 +19,10 @@ Clone with the submodule: `git clone --recurse-submodules`, or in an existing cl
 
 Before touching anything under `third-party/`, read [docs/protomotions.md](docs/protomotions.md).
 
+New computer, or working on the Booster K1: start with
+[docs/new-machine-setup.md](docs/new-machine-setup.md). The robot's measured specs:
+[docs/k1-robot-reference.md](docs/k1-robot-reference.md).
+
 ## Layout
 
 | Path                      | What                                                                                              |
