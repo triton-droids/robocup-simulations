@@ -697,7 +697,11 @@ def k1_3v3(run: antioch.ScenarioRun,
            bkick_shot_heading_max_deg: float = antioch.param(
                180.0, ge=5.0, le=180.0),
            bkick_timeout_s: float = antioch.param(
-               5.0, ge=1.0, le=7.9)) -> None:
+               5.0, ge=1.0, le=7.9),
+           bkick_ball_dist_lo_m: float = antioch.param(
+               0.0, ge=0.0, le=1.5),
+           bkick_ball_dist_hi_m: float = antioch.param(
+               99.0, ge=0.2, le=99.0)) -> None:
     """6 K1s, scripted 3v3, referee/metrics parity with MuJoCo sim3v3."""
     import json
     import numpy as np
@@ -891,7 +895,21 @@ def k1_3v3(run: antioch.ScenarioRun,
                         # the window lets the dribble carry closer
                         # before the forced kick. Default 5.0 =
                         # old behavior; dribble-lost at 8 s.
-                        if ((in_range or dribble_t > bkick_timeout_s)
+                        # Ball-distance window gate (02:35 check):
+                        # pooled clean shots ball_dist 0.35-0.8 m
+                        # |err| median 38.6 deg vs 70.5 outside.
+                        # Timeout7 was rejected (OOB 24->23, kicks
+                        # 60->39), so hold at most +1 s past the
+                        # timeout for the ball to enter the window,
+                        # then force. Default lo=0/hi=99 = old.
+                        ball_window_ok = (
+                            bkick_ball_dist_lo_m <= ball_dist
+                            <= bkick_ball_dist_hi_m
+                            or dribble_t > bkick_timeout_s + 1.0)
+                        # In-range kicks fire immediately; the
+                        # window only gates timeout-forced kicks.
+                        if ((in_range or (dribble_t > bkick_timeout_s
+                                          and ball_window_ok))
                                 and shot_heading_ok
                                 and time_s >= kick_lock_until
                                 and ball_speed < 1.5):
@@ -1337,6 +1355,8 @@ def k1_3v3(run: antioch.ScenarioRun,
         "bkick_shot_heading_max_deg": float(
             bkick_shot_heading_max_deg),
         "bkick_timeout_s": float(bkick_timeout_s),
+        "bkick_ball_dist_lo_m": float(bkick_ball_dist_lo_m),
+        "bkick_ball_dist_hi_m": float(bkick_ball_dist_hi_m),
         "robots": {p.name: {"kicks": p.kicks, "passes": p.passes,
                             "falls": p.falls, "resets": p.resets,
                             "getup_attempts": p.getup_attempts,
