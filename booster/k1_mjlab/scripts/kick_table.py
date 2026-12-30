@@ -265,7 +265,8 @@ _MJ = {}
 
 
 def _mujoco_run(job) -> tuple[bool, float, int, float]:
-    """One plain-MuJoCo kick: walk, stop, (stance gate,) kick, stand.
+    """One plain-MuJoCo kick: walk, then the policy's kick sequence
+    (K1KickPolicy.request_kick: stop, stance gate if `gate`, kick), stand.
     (fell, speed at kick, re-steps, |stance error| at the kick)."""
     import math
 
@@ -286,27 +287,22 @@ def _mujoco_run(job) -> tuple[bool, float, int, float]:
     def down() -> bool:
         return K.projected_gravity(data.qpos[3:7].astype(np.float32))[2] > tilt_limit or data.qpos[2] < 0.30
 
-    for steps, cmd in ((round(walk_s / K.POLICY_DT), (vx, 0.0, 0.0)), (round(stop_s / K.POLICY_DT), (0.0, 0.0, 0.0))):
-        for _ in range(steps):
-            K.pd_step(model, data, policy.step(data, cmd))
-    resteps, err = 0, float("nan")
-    if gate:
-        resteps, err = K.stance_gate_steps(model, data, policy)
-    else:
-        from k1_mjlab import stance_gate as G
-
-        feet = [model.body(b).id for b in G.FEET]
-        err = float(G.stance_error(data.xpos[feet[0]], data.xpos[feet[1]], data.qpos[3:7],
-                                   G.clip_stance_dx(policy.clip)))
-    speed = float(np.linalg.norm(data.qvel[:2]))
-    if down():
-        return True, speed, resteps, abs(err)
-    policy.start_kick(model, data)
-    for _ in range(policy.clip.num_frames + round(after_s / K.POLICY_DT)):
-        K.pd_step(model, data, policy.step(data, (0.0, 0.0, 0.0)))
+    for _ in range(round(walk_s / K.POLICY_DT)):
+        K.pd_step(model, data, policy.step(data, (vx, 0.0, 0.0)))
+    # The policy's own kick sequence: stop stop_s, (stance gate,) kick.
+    policy.stance_gate = gate
+    policy.request_kick(model, data, settle=stop_s)
+    speed, steps_after = 0.0, round(after_s / K.POLICY_DT)
+    while policy.busy or steps_after > 0:
+        if not policy.busy:
+            steps_after -= 1
+        target = policy.step(data, (0.0, 0.0, 0.0))
+        if policy.kicking and policy.clip_t == 1:  # the kick began in this step
+            speed = float(np.linalg.norm(data.qvel[:2]))
+        K.pd_step(model, data, target)
         if down():
-            return True, speed, resteps, abs(err)
-    return False, speed, resteps, abs(err)
+            return True, speed, policy.resteps, abs(policy.last_stance_error)
+    return False, speed, policy.resteps, abs(policy.last_stance_error)
 
 
 def evaluate_row_mujoco(args, fraction: float) -> dict:

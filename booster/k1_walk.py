@@ -31,9 +31,11 @@ Kicking (--kick <checkpoint>): a gated kick policy trained by k1_mjlab
 (Booster-K1-Kick) instead of k1_walk.pt. Its walk part is k1_walk.pt
 unchanged, so in walk mode this runs k1_walk.pt itself; in kick mode it adds
 the kick observations (k1_mjlab/kick.py) and plays the kick clip. A ball is
-added to the scene. In the viewer, "k" stops, stands --settle seconds, puts
-the ball in front of the striking foot and kicks; at the clip's end the robot
-walks again (standing). Needs mjlab (k1_mjlab's clip and math), so run it
+added to the scene. In the viewer, "k" asks the policy for a kick
+(K1KickPolicy.request_kick): it stops, stands --settle seconds, re-steps until
+its feet stand as in the clip (the stance gate; --no-stance-gate skips it),
+puts the ball in front of the striking foot and kicks; at the clip's end the
+robot walks again (standing). Needs mjlab (k1_mjlab's clip and math), so run it
 with mjlab/.venv and PYTHONPATH=booster; on macOS the viewer needs mjpython:
 
   DYLD_LIBRARY_PATH=$(mjlab/.venv/bin/python -c "import sysconfig; \
@@ -190,6 +192,20 @@ class K1KickPolicy(K1WalkPolicy):
     zero command, the 129 kick observations, and the mode one-hot [0, 1]; the
     gated first layer adds the kick weights' part. The clip plays one frame
     per step from frame 0, laid onto the robot where the kick starts.
+
+    A kick is asked for with request_kick(); step() then runs the whole
+    sequence itself and ignores the caller's command until it is over:
+
+      settle   command 0 for `settle` seconds (the walk stops);
+      check    the stance gate (k1_mjlab/stance_gate.py, on by default:
+               stance_gate): are the feet within STANCE_TOL of the clip's
+               first-frame stance (front/back)? If not, and re-steps are left:
+      restep   walk RESTEP_VX, slow down to 0, stand; then check again;
+      kick     the clip plays (kick mode); at its end, back to walk.
+
+    `phase` is where it is ("walk" when idle), `busy` is True until the kick
+    is over, and events() returns what happened since the last call (for a
+    printout). start_kick() starts a kick at once, with no stop and no gate.
     """
 
     def __init__(self, checkpoint: str, walk_checkpoint: Path = CHECKPOINT) -> None:
@@ -206,10 +222,75 @@ class K1KickPolicy(K1WalkPolicy):
         self.kicking = False
         self.physical_ball = True  # False: the ball stays parked; the kick sees a virtual one
         self.virtual_ball = None
+        self.stance_gate = True
+        self.model = None
+        self.phase = "walk"
+        self.phase_steps = 0
+        self.resteps = 0  # re-steps before the current (or last) kick
+        self.last_stance_error = float("nan")  # at the last stance check (m)
+        self._events: list[str] = []
 
     def reset(self) -> None:
         super().reset()
         self.kicking = False
+        self.phase, self.phase_steps, self.resteps = "walk", 0, 0
+
+    # --- the kick sequence: settle, stance gate, kick -------------------------
+
+    def request_kick(self, model: mujoco.MjModel, data: mujoco.MjData, settle: float = 1.0) -> None:
+        """Stop, stand `settle` seconds, pass the stance gate, kick (see the
+        class docstring). Ignored while a kick sequence is running."""
+        if self.busy:
+            return
+        self.model = model
+        self.phase, self.phase_steps, self.resteps = "settle", round(settle / POLICY_DT), 0
+
+    @property
+    def busy(self) -> bool:
+        return self.phase != "walk"
+
+    def events(self) -> list[str]:
+        out, self._events = self._events, []
+        return out
+
+    def stance_error(self, data: mujoco.MjData) -> float:
+        """The feet's front/back offset minus the clip's first frame's (m)."""
+        from k1_mjlab import stance_gate as G
+
+        left, right = (self.model.body(b).id for b in G.FEET)
+        return float(G.stance_error(data.xpos[left], data.xpos[right], data.qpos[3:7],
+                                    G.clip_stance_dx(self.clip)))
+
+    def _sequence_command(self, data: mujoco.MjData, command):
+        """Advance the kick sequence by one step; the walk command to use."""
+        from k1_mjlab import stance_gate as G
+
+        stand = (0.0, 0.0, 0.0)
+        if self.phase == "settle":
+            if self.phase_steps > 0:
+                self.phase_steps -= 1
+                return stand
+            err = self.stance_error(data)
+            self.last_stance_error = err
+            if self.stance_gate and abs(err) > G.STANCE_TOL and self.resteps < G.MAX_RESTEPS:
+                self.resteps += 1
+                self.phase, self.phase_steps = "restep", 0
+                self._events.append(f"feet {100 * err:+.0f} cm off the clip's stance: re-step {self.resteps}")
+            else:
+                self.start_kick(self.model, data)
+                self._events.append(f"kick! (feet {100 * err:+.0f} cm off the clip's stance, "
+                                    f"{self.resteps} re-step(s))")
+                return stand
+        if self.phase == "restep":
+            t = self.phase_steps * POLICY_DT
+            self.phase_steps += 1
+            if t >= G.RESTEP_TOTAL_S:  # done: check again next step
+                self.phase, self.phase_steps = "settle", 0
+                return stand
+            return (float(G.restep_vx(t)), 0.0, 0.0)
+        if self.phase == "kick":
+            return stand
+        return command
 
     # --- the kick ---------------------------------------------------------
 
@@ -234,6 +315,7 @@ class K1KickPolicy(K1WalkPolicy):
             self.virtual_ball = ball[0].numpy().copy()
         self.clip_t = 0
         self.kicking = True
+        self.phase = "kick"
 
     @property
     def ball_radius(self) -> float:
@@ -270,11 +352,14 @@ class K1KickPolicy(K1WalkPolicy):
     # --- one policy step ------------------------------------------------------
 
     def step(self, data: mujoco.MjData, command) -> np.ndarray:
+        command = self._sequence_command(data, command)
         target = super().step(data, (0.0, 0.0, 0.0) if self.kicking else command)
         if self.kicking:  # next frame of the clip; at its end, back to walk
             self.clip_t += 1
             if self.clip_t >= self.clip.num_frames:
                 self.kicking = False
+                self.phase = "walk"
+                self._events.append("kick done; walking")
         return target
 
     def infer(self, data: mujoco.MjData, history: torch.Tensor) -> torch.Tensor:
@@ -294,38 +379,6 @@ class K1KickPolicy(K1WalkPolicy):
         for i in (2, 4, 6):
             h = torch.nn.functional.elu(h) @ w[f"mlp.{i}.weight"].T + w[f"mlp.{i}.bias"]
         return h
-
-
-def stance_error_now(model: mujoco.MjModel, data: mujoco.MjData, policy: "K1KickPolicy") -> float:
-    """The feet's front/back offset minus the clip's first frame's (m)."""
-    from k1_mjlab import stance_gate as G
-
-    left, right = (model.body(b).id for b in G.FEET)
-    return float(G.stance_error(data.xpos[left], data.xpos[right], data.qpos[3:7],
-                                G.clip_stance_dx(policy.clip)))
-
-
-def stance_gate_steps(model: mujoco.MjModel, data: mujoco.MjData, policy: "K1KickPolicy",
-                      on_step=None) -> tuple[int, float]:
-    """The stance gate before a kick (k1_mjlab/stance_gate.py), from a robot
-    already stopped: re-step until the feet stand as in the clip's first
-    frame (or MAX_RESTEPS). on_step() runs after every policy step (e.g. to
-    film). Returns (re-steps taken, final stance error in m)."""
-    from k1_mjlab import stance_gate as G
-
-    def error() -> float:
-        return stance_error_now(model, data, policy)
-
-    resteps = 0
-    while abs(error()) > G.STANCE_TOL and resteps < G.MAX_RESTEPS:
-        resteps += 1
-        for i in range(round(G.RESTEP_TOTAL_S / POLICY_DT)):
-            pd_step(model, data, policy.step(data, (G.restep_vx(i * POLICY_DT), 0.0, 0.0)))
-            if on_step is not None:
-                on_step()
-            if fallen(data):
-                return resteps, error()
-    return resteps, error()
 
 
 def fallen(data: mujoco.MjData) -> bool:
@@ -389,26 +442,30 @@ def run_headless(video: str | None, actions_out: str | None) -> int:
 
 def run_headless_kick(checkpoint: str, settle: float, video: str | None,
                       walk_vx: float = 0.0, walk_s: float = 2.0, ball: bool = True,
-                      gate: bool = False) -> int:
-    """(Walk at walk_vx for walk_s,) stand or stop for settle seconds, kick,
-    stand, walk: does the kick work outside mjlab? ball=False: no ball to
-    touch, the kick sees a virtual one. gate: the stance gate before the kick
-    (stance_gate_steps). A fall ends the run; the video keeps 1.5 s more of it."""
+                      gate: bool = True) -> int:
+    """(Walk at walk_vx for walk_s,) then request a kick: the policy stops,
+    stands `settle` seconds, (gate: passes the stance gate,) kicks; then
+    stand and walk. Does the kick work outside mjlab? ball=False: no ball to
+    touch, the kick sees a virtual one. A fall ends the run; the video keeps
+    1.5 s more of it."""
+    from k1_mjlab import stance_gate as G
+
     model, data = make_sim(ball=True)
     policy = K1KickPolicy(checkpoint)
     policy.physical_ball = ball
+    policy.stance_gate = gate
     renderer = cam = frames = None
     if video:
         renderer = mujoco.Renderer(model, 480, 640)
         cam = mujoco.MjvCamera()
         cam.distance, cam.elevation, cam.azimuth = 2.5, -15, 135
         frames = []
-    stand = round(settle / POLICY_DT)
-    phases = [(round(walk_s / POLICY_DT), (walk_vx, 0.0, 0.0), f"vx {walk_vx}", False)] if walk_vx else []
-    phases += [(stand, (0.0, 0.0, 0.0), "stop" if walk_vx else "stand", False),
-               (policy.clip.num_frames, None, "kick", True),
-              (round(2.0 / POLICY_DT), (0.0, 0.0, 0.0), "stand", False),
-              (round(3.0 / POLICY_DT), (0.5, 0.0, 0.0), "vx 0.5", False)]
+    # (steps, command, label); "kick": request a kick, run until it is over.
+    kick_cap = round((settle + G.MAX_RESTEPS * G.RESTEP_TOTAL_S) / POLICY_DT) + policy.clip.num_frames + 5
+    phases = [(round(walk_s / POLICY_DT), (walk_vx, 0.0, 0.0), f"vx {walk_vx}")] if walk_vx else []
+    phases += [(kick_cap, (0.0, 0.0, 0.0), "kick"),
+               (round(2.0 / POLICY_DT), (0.0, 0.0, 0.0), "stand"),
+               (round(3.0 / POLICY_DT), (0.5, 0.0, 0.0), "vx 0.5")]
     step, peak, ball0, fell = 0, 0.0, None, None
 
     def record():
@@ -417,37 +474,35 @@ def run_headless_kick(checkpoint: str, settle: float, video: str | None,
             renderer.update_scene(data, cam)
             frames.append(renderer.render())
 
-    def record_step():  # one more policy step taken
-        nonlocal step
-        step += 1
-        record()
-
-    for n, cmd, label, kick in phases:
-        if kick and gate:
-            resteps, err = stance_gate_steps(model, data, policy, record_step)
-            print(f"        stance gate: {resteps} re-step(s), stance error {err:+.3f} m")
-        if kick:
-            print(f"        speed at kick start {np.linalg.norm(data.qvel[:2]):.2f} m/s")
-            policy.start_kick(model, data)
-            ball0 = data.qpos[NQ:NQ + 2].copy() if ball else None
+    for n, cmd, label in phases:
+        if label == "kick":
+            policy.request_kick(model, data, settle)
         for _ in range(n):
             if fallen(data):
                 fell = label
-                print(f"FELL at t={step * POLICY_DT:.2f}s during '{label}'")
+                print(f"FELL at t={step * POLICY_DT:.2f}s during '{label}' (policy phase {policy.phase})")
                 for _ in range(round(1.5 / POLICY_DT)):  # the fall, for the video
-                    pd_step(model, data, policy.step(data, cmd if cmd is not None else (0.0, 0.0, 0.0)))
+                    pd_step(model, data, policy.step(data, cmd))
                     step += 1
                     record()
                 break
-            pd_step(model, data, policy.step(data, cmd))
+            target = policy.step(data, cmd)
+            for event in policy.events():
+                print(f"        t={step * POLICY_DT:5.2f}s  {event}")
+            if policy.kicking and policy.clip_t == 1:  # the kick began in this step
+                print(f"        speed at kick start {np.linalg.norm(data.qvel[:2]):.2f} m/s")
+                ball0 = data.qpos[NQ:NQ + 2].copy() if ball else None
+            pd_step(model, data, target)
             step += 1
             peak = max(peak, float(np.linalg.norm(data.qvel[NV:NV + 2])))
             record()
+            if label == "kick" and not policy.busy:
+                break
         if fell is not None:
             break
         print(f"{label:7s} done at t={step * POLICY_DT:5.2f}s  base z={data.qpos[2]:.3f} m  "
               f"mode={'kick' if policy.kicking else 'walk'}")
-        if kick:
+        if label == "kick":
             print(f"        ball peak speed so far {peak:.2f} m/s")
     if ball0 is not None and fell is None:
         travel = data.qpos[NQ:NQ + 2] - ball0
@@ -473,17 +528,17 @@ def parse_command(line: str):
             float(np.clip(wz, -VYAW_MAX, VYAW_MAX))]
 
 
-def run_viewer(kick_checkpoint: str | None = None, settle: float = 1.0, gate: bool = False) -> int:
+def run_viewer(kick_checkpoint: str | None = None, settle: float = 1.0, gate: bool = True) -> int:
+    """Interactive viewer. With a kick policy, "k" asks it for a kick: the
+    policy itself stops, settles, passes the stance gate (gate) and kicks
+    (K1KickPolicy.request_kick); typed commands wait until it is done."""
     import mujoco.viewer
-
-    from k1_mjlab import stance_gate as G
 
     model, data = make_sim(ball=kick_checkpoint is not None)
     policy = K1KickPolicy(kick_checkpoint) if kick_checkpoint else K1WalkPolicy()
+    if kick_checkpoint:
+        policy.stance_gate = gate
     cmd = [0.0, 0.0, 0.0]
-    countdown = -1  # policy steps until a requested kick starts (or its stance check)
-    restep_t, resteps = -1, 0  # gate: steps into the current re-step (-1: none), re-steps taken
-    was_kicking = False
     print('Type "vx vy wz" and Enter to change the command '
           f"(vx {VX_RANGE}, |vy|<={VY_MAX}, |wz|<={VYAW_MAX}); \"s\" stops, \"q\" quits."
           + (' "k" kicks.' if kick_checkpoint else ""))
@@ -491,7 +546,7 @@ def run_viewer(kick_checkpoint: str | None = None, settle: float = 1.0, gate: bo
         viewer.cam.elevation = -20
         while viewer.is_running():
             t0 = time.time()
-            kicking = bool(getattr(policy, "kicking", False)) or countdown >= 0 or restep_t >= 0
+            busy = bool(getattr(policy, "busy", False))
             if select.select([sys.stdin], [], [], 0)[0]:
                 line = sys.stdin.readline().strip().lower()
                 if not line:  # an empty line (or end of input)
@@ -501,13 +556,13 @@ def run_viewer(kick_checkpoint: str | None = None, settle: float = 1.0, gate: bo
                 elif line in ("k", "kick"):
                     if not kick_checkpoint:
                         print("no kick policy: start with --kick <checkpoint>")
-                    elif kicking:
+                    elif busy:
                         print("already kicking")
                     else:
-                        cmd = [0.0, 0.0, 0.0]
-                        countdown, resteps = round(settle / POLICY_DT), 0
-                        print(f"stopping; kick in {settle:.1f} s")
-                elif kicking:
+                        cmd = [0.0, 0.0, 0.0]  # standing after the kick
+                        policy.request_kick(model, data, settle)
+                        print(f"stopping; kick after {settle:.1f} s" + (" and the stance check" if gate else ""))
+                elif busy:
                     print("kicking; type the command again after the kick")
                 elif line in ("s", "stop"):
                     cmd = [0.0, 0.0, 0.0]
@@ -517,32 +572,14 @@ def run_viewer(kick_checkpoint: str | None = None, settle: float = 1.0, gate: bo
                     print("command", cmd)
                 else:
                     print('expected numbers, e.g. "0.5 0 0"' + (', or "k"' if kick_checkpoint else ""))
-            if countdown == 0:
-                err = stance_error_now(model, data, policy)
-                if gate and abs(err) > G.STANCE_TOL and resteps < G.MAX_RESTEPS:
-                    resteps += 1
-                    restep_t = 0
-                    print(f"feet {100 * err:+.0f} cm off the clip's stance: re-step {resteps}")
-                else:
-                    policy.start_kick(model, data)
-                    print(f"kick! (feet {100 * err:+.0f} cm off the clip's stance)")
-            if countdown >= 0:
-                countdown -= 1
-            if restep_t >= 0:  # walk the re-step, then check again
-                cmd = [G.restep_vx(restep_t * POLICY_DT), 0.0, 0.0]
-                restep_t += 1
-                if restep_t * POLICY_DT >= G.RESTEP_TOTAL_S:
-                    restep_t, countdown, cmd = -1, 0, [0.0, 0.0, 0.0]
             if fallen(data):
                 print("fell; resetting")
                 reset_robot(model, data)
                 policy.reset()
-                cmd, countdown, restep_t = [0.0, 0.0, 0.0], -1, -1
+                cmd = [0.0, 0.0, 0.0]
             pd_step(model, data, policy.step(data, cmd))
-            now_kicking = bool(getattr(policy, "kicking", False))
-            if was_kicking and not now_kicking:
-                print("kick done; walking (standing). type a command")
-            was_kicking = now_kicking
+            for event in policy.events() if kick_checkpoint else ():
+                print(event + (". type a command" if event.startswith("kick done") else ""))
             viewer.cam.lookat[:] = data.qpos[:3]
             viewer.sync()
             time.sleep(max(0.0, POLICY_DT - (time.time() - t0)))
@@ -561,17 +598,17 @@ def main() -> int:
                    help="headless --kick: first walk at this speed for --walk-s, then stop --settle s")
     p.add_argument("--walk-s", type=float, default=2.0,
                    help="headless --kick: seconds of walking at --walk-vx (sets the gait phase at the stop)")
-    p.add_argument("--stance-gate", action="store_true",
-                   help="--kick: before each kick, re-step until the feet stand as in the clip "
-                        "(k1_mjlab/stance_gate.py)")
+    p.add_argument("--no-stance-gate", action="store_true",
+                   help="--kick: kick without the policy's stance gate (k1_mjlab/stance_gate.py), "
+                        "for comparison")
     p.add_argument("--no-ball", action="store_true",
                    help="headless --kick: no ball to touch; the kick sees a virtual one where it would be")
     args = p.parse_args()
     if args.viewer:
-        return run_viewer(args.kick, args.settle, args.stance_gate)
+        return run_viewer(args.kick, args.settle, not args.no_stance_gate)
     if args.kick:
         return run_headless_kick(args.kick, args.settle, args.video, args.walk_vx, args.walk_s,
-                                 ball=not args.no_ball, gate=args.stance_gate)
+                                 ball=not args.no_ball, gate=not args.no_stance_gate)
     return run_headless(args.video, args.save_actions)
 
 

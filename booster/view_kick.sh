@@ -15,4 +15,4 @@ if [[ "$(uname)" == "Darwin" ]]; then  # MuJoCo's window needs mjpython on macOS
     export DYLD_LIBRARY_PATH="$($PY -c "import sysconfig; print(sysconfig.get_config_var('LIBDIR'))")"
     PY=mjlab/.venv/bin/mjpython
 fi
-PYTHONPATH=booster exec "$PY" booster/k1_walk.py --viewer --stance-gate --kick "${1:-booster/policies/k1_kick.pt}"
+PYTHONPATH=booster exec "$PY" booster/k1_walk.py --viewer --kick "${1:-booster/policies/k1_kick.pt}"
