@@ -142,6 +142,13 @@ walk, kick, get-up, run log). Commit and push inside the submodule first, then t
   before starting new work on those.
 - B-Human's networks and every other third-party model in use must be declared in the TDP.
 
+### Open issues
+
+All four are from `ogershony` (2026-10-02), about the team's own robot `triton_humanoid`, unassigned:
+#1 URDF and legs-only retargeting for PyRoki (do #3 first), #2 the MuJoCo viewer fails with a
+relative `--mjcf` path, #3 rewrite `triton_humanoid.xml` in link-local frames, #4 verify the
+hardware parameters (torque and speed limits, inertials, gains).
+
 ## Before you touch the robot
 
 `CLAUDE.md` has the rules. In short: agents only read on the robot and the Jetson; anything that
@@ -154,4 +161,5 @@ Newest first, one row per update. Keep the last 30.
 
 | Date | GitHub user | Agent (model) | Branch | What changed |
 |---|---|---|---|---|
+| 2026-12-29 | `Arcilios` | Claude Opus 5.6 (Claude Code) | all | Added the open issues |
 | 2026-12-29 | `Arcilios` | Claude Opus 5.6 (Claude Code) | all | First version: summary of all 21 branches and the pull requests |
