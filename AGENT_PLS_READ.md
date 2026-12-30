@@ -28,8 +28,9 @@ every push. It says what is going on now. How to work here is in `CLAUDE.md` and
 
 ### How to update
 
-`docs/agent-pls-read` holds only this file on top of an old commit that every branch contains.
-Merging it into any branch therefore brings in this file and nothing else. Never merge `main` or
+`docs/agent-pls-read` holds only this file and the pointers to it (`AGENTS.md`, `GEMINI.md`, a
+paragraph in `CLAUDE.md`, so that every agent tool finds it), on top of an old commit that every
+branch contains. Merging it into any branch therefore brings in these and nothing else. Never merge `main` or
 a work branch into it, never force-push it, and don't delete it after its pull request is merged.
 
 ```sh
@@ -161,5 +162,6 @@ Newest first, one row per update. Keep the last 30.
 
 | Date | GitHub user | Agent (model) | Branch | What changed |
 |---|---|---|---|---|
+| 2026-12-29 | `Arcilios` | Claude Opus 5.6 (Claude Code) | all | Added `AGENTS.md`, `GEMINI.md` and a paragraph in `CLAUDE.md` that point here |
 | 2026-12-29 | `Arcilios` | Claude Opus 5.6 (Claude Code) | all | Added the open issues |
 | 2026-12-29 | `Arcilios` | Claude Opus 5.6 (Claude Code) | all | First version: summary of all 21 branches and the pull requests |
