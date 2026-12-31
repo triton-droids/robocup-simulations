@@ -3,7 +3,7 @@
 For every agent (and person) working in this repo. Read it before you start; update it with
 every push. It says what is going on now. How to work here is in `CLAUDE.md` and `README.md`.
 
-**Last update:** 2026-12-30 | GitHub: `Arcilios` | agent: Claude Opus 5.6 (Claude Code)
+**Last update:** 2026-12-31 | GitHub: `Arcilios` | agent: Claude Opus 5.6 (Claude Code)
 
 ## Rules for agents
 
@@ -62,7 +62,7 @@ full application (video of the real robot playing autonomously, TDP, letter of c
 Checklist: `docs/robocup-2027-qualification.md` (its skill table dates from 2026-12-21 and is behind
 the branches below).
 
-## Where things stand (2026-12-30)
+## Where things stand (2026-12-31)
 
 | Skill | State | Where |
 |---|---|---|
@@ -70,7 +70,7 @@ the branches below).
 | Kick | B-Human's kick has a robot task. Ours (`k1_soccer_bt_kick_v1`) hits still balls on the K1 most of the time and touched slowly rolling ones (gantry, `k1_soccer_bt_ours_v1`); some still-ball kicks swing one step early and miss | `k1-platform-adapter` |
 | Dribble, then kick | Simulation only; the three separate policies beat the single trained network. Robot task `k1_dribble_v0` exists, not run on the robot | `k1-walk-dribble-kick`, `booster_deploy` `k1-unified` |
 | Get-up | B-Human's networks; rehearsed in simulation, not run on the robot as of its commit | `k1-getup` |
-| Ball and robot detection | YOLO26n, has run on the K1 | `k1-platform-adapter` |
+| Ball and robot detection | YOLO26n, has run on the K1 (CPU). On the K1's NPU it is faster and off by default: see Open problems | `k1-platform-adapter` |
 | Localization, GameController client, team messages | Simulation and loopback only | `localization` |
 | 3v3 strategy | Scripted prototype; reads the simulator's true state | `rylen/sim3v3-prototype`, `rylen/isaac-3v3` |
 
@@ -100,7 +100,7 @@ From commits and pull requests, so it may miss work that is not pushed. Correct 
 
 | Branch | Who | What is in it | State |
 |---|---|---|---|
-| `k1-platform-adapter` | Arcilios | ROS 2 adapter, SDK client, `booster_k1_vision`, `k1_workspace.sh`, `k1_soccer.sh` (one-command start on the K1), recording scripts, submodule `humanoid_universal`. Contains `k1-walk-rough-v1`, `k1-getup`, `k1-deploy-safety`, `k1-kick-passed-ball`, `k1-winter` | **#11 open**; pushed 2026-12-30, the unit tests in `booster/tests` were not run after the last change |
+| `k1-platform-adapter` | Arcilios | ROS 2 adapter, SDK client, `booster_k1_vision`, `k1_workspace.sh`, `k1_soccer.sh` (one-command start on the K1), recording scripts, submodule `humanoid_universal`. Contains `k1-walk-rough-v1`, `k1-getup`, `k1-deploy-safety`, `k1-kick-passed-ball`, `k1-winter` | **#11 open**; pushed 2026-12-31, the unit tests in `booster/tests` were not run after the last change |
 | `k1-walk-rough-v1` | Parth | Walks and kicks exported as B-Human-format ONNX, robot run log, soccer tasks with our networks | In #11 |
 | `k1-getup` | Yanhao | B-Human's get-up in MuJoCo and as robot task `k1_bhuman_getup` | In #11 |
 | `k1-deploy-safety` | Arcilios | Emergency stop, chase and soccer tasks with safety tests | In #11; conflicts with `main` on its own |
@@ -129,6 +129,12 @@ branch `fix/k1-clock-step`, newer than its `main`. Commit and push inside the su
 
 ## Open problems
 
+- **YOLO26n on the K1's NPU, don't walk or kick with it yet** (`k1_vision_lab_npu.yaml`): with the NPU
+  held at TURBO the whole robot hung several times while the soccer stack ran. With clocks that follow
+  the load it has not hung again, sitting and without recording. The cause is not proven. The CPU
+  profile with the same vision changes (depth check) has not run on the robot either.
+- **The lab YOLO26n takes a gantry caster for a ball**, on the CPU and the NPU: cover the casters or keep
+  them out of view before the robot chases on the gantry.
 - **Early swing of `K1_kick_rolling_v1` at a still ball:** on the K1 it goes with the walk's phase when
   the kick starts; MuJoCo does not show it. `still_avoid_phase` in `k1_soccer_bt_ours_v1` waits for a
   better phase, `unseen_s` ends a kick that lost its ball. Neither has run on the robot or in a test yet.
@@ -166,6 +172,7 @@ Newest first, one row per update. Keep the last 30.
 
 | Date | GitHub user | Agent (model) | Branch | What changed |
 |---|---|---|---|---|
+| 2026-12-31 | `Arcilios` | Claude Opus 5.6 (Claude Code) | `k1-platform-adapter` | `booster_k1_vision`: YOLO26n on the NPU (off by default), search near the ball first, depth check; hangs and the caster in Open problems |
 | 2026-12-30 | `Arcilios` | Claude Opus 5.6 (Claude Code) | `k1-platform-adapter` | K1 soccer setup as it runs on the robot, brought into git; kicks at rolling balls; `booster_deploy` `917d389`, `humanoid_universal` `97ec308` |
 | 2026-12-29 | `Arcilios` | Claude Opus 5.6 (Claude Code) | all | Added `AGENTS.md`, `GEMINI.md` and a paragraph in `CLAUDE.md` that point here |
 | 2026-12-29 | `Arcilios` | Claude Opus 5.6 (Claude Code) | all | Added the open issues |
