@@ -153,6 +153,39 @@ class DeploySafetyTest(unittest.TestCase):
                 portal.run()
                 portal._change_robot_mode.assert_called_once_with(mode)
 
+    def test_auto_exit_mode_follows_the_posture(self):
+        nan = float("nan")
+        for rpy, gyro, age, want in (
+            ((0.0, 0.05, 2.0), (0.1, 0.1, 1.5), 0.0, "prepare"),  # standing, any heading, turning
+            ((0.0, 1.57, 0.0), (0.0, 0.0, 0.0), 0.0, "damping"),  # face down
+            ((0.0, -1.57, 0.0), (0.0, 0.0, 0.0), 0.0, "damping"),  # face up
+            ((1.57, 0.0, 0.0), (0.0, 0.0, 0.0), 0.0, "damping"),  # on a side
+            ((3.14, 0.0, 0.0), (0.0, 0.0, 0.0), 0.0, "damping"),  # upside down
+            ((0.45, 0.45, 0.0), (0.0, 0.0, 0.0), 0.0, "damping"),  # 36 deg from two small angles
+            ((0.0, 0.3, 0.0), (0.0, 3.0, 0.0), 0.0, "damping"),  # still upright, but falling
+            ((0.0, 0.0, 0.0), (0.0, 0.0, 0.0), 2.0, "damping"),  # old state
+            ((nan, 0.0, 0.0), (0.0, 0.0, 0.0), 0.0, "damping"),
+            ((0.0, 0.0, 0.0), (nan, 0.0, 0.0), 0.0, "damping"),
+        ):
+            portal = self.portal(age=age, exit_mode="auto")
+            portal.synced_state = NS(read=lambda r=rpy, g=gyro: [{"root_rpy_w": r, "root_ang_vel_b": g}])
+            portal.inference_process = None
+            portal.exit_event.set()
+            portal.run()
+            portal._change_robot_mode.assert_called_once_with(want)
+
+        # A safety stop damps even an upright robot; a refused PREP ends in damping.
+        for abort, answers, want in ((True, [True], ["damping"]), (False, [False, True], ["prepare", "damping"])):
+            portal = self.portal(exit_mode="auto")
+            portal.synced_state = NS(read=lambda: [{"root_rpy_w": (0.0,) * 3, "root_ang_vel_b": (0.0,) * 3}])
+            portal.inference_process = None
+            portal._change_robot_mode.side_effect = answers
+            if abort:
+                portal.safety_abort("test")
+            portal.exit_event.set()
+            portal.run()
+            self.assertEqual([c.args[0] for c in portal._change_robot_mode.call_args_list], want)
+
     def test_kick_reaches_the_inference_process_only_after_a(self):
         """k1_bhuman_kick: the main process forwards a 'k' / Y press on kick_request_event
         once the task policy runs (after A); the inference process's controller reads it once."""
@@ -369,6 +402,9 @@ class DeploySafetyTest(unittest.TestCase):
         def fresh():
             p.time, p.chasing, p.chase_cmd, p._kick_until, p.kicks = 0.0, True, [0.0] * 3, None, 0
             p._next_note = 0.0
+            p._hold_until = p._after_until = p._held = None
+            p._hold_yaw = p._kick_t0 = p._trace_at = p._seen_at = p.t_base = 0.0
+            p.walking = False
             seen[0] = (0.6, 0.0, 0.55, 1.6)  # as the K1 reports a ball lying still
             stick.lin_vel_x = 0.0
 
@@ -438,11 +474,144 @@ class DeploySafetyTest(unittest.TestCase):
     def test_soccer_tasks_obey_the_emergency_stop(self):
         importlib.import_module("tasks.bhuman.robots.k1")
         get = importlib.import_module("booster_deploy.utils.registry").get_task
-        for name in ("k1_bhuman_chase", "k1_bhuman_soccer", "k1_bhuman_soccer_bt"):
+        for name in (
+            "k1_bhuman_chase",
+            "k1_bhuman_soccer",
+            "k1_bhuman_soccer_bt",
+            "k1_soccer_bt_kick_v1",
+            "k1_soccer_bt_ours_v1",
+            "k1_rolling_kick_v1",
+        ):
             b = get(name).booster
             self.assertEqual((b.estop_topic, b.safety_status_topic), ("/safety/estop", "/safety/status"), name)
         self.assertFalse(get("k1_bhuman_soccer").policy.kick_from_stack)
         self.assertTrue(get("k1_bhuman_soccer_bt").policy.kick_from_stack)
+        self.assertTrue(get("k1_soccer_bt_kick_v1").policy.kick_from_stack)
+        self.assertTrue(get("k1_soccer_bt_ours_v1").policy.kick_from_stack)
+        self.assertFalse(get("k1_rolling_kick_v1").policy.kick_from_stack)
+        for name in ("k1_soccer_bt_kick_v1", "k1_soccer_bt_ours_v1", "k1_rolling_kick_v1"):
+            p = get(name).policy
+            self.assertTrue(p.kick_checkpoint_path.endswith("K1_kick_rolling_v1.onnx"), name)
+            self.assertEqual(p.rolling_trigger_distance, 1.2, name)
+
+    def test_tracked_ball_velocity_and_stack_kick_request(self):
+        import json
+
+        portal = self.portal()
+        ball_dtype = np.dtype([(k, float) for k in ("x", "y", "vx", "vy", "std", "unseen", "time")])
+        kick_dtype = np.dtype([("kick_type", int), ("direction", float), ("speed", float), ("time", float)])
+
+        def make_shared(dtype):
+            s = NS(dtype=dtype)
+            s.write = lambda data: setattr(s, "data", data.copy())
+            s.read = lambda: s.data
+            s.write(np.zeros((1,), dtype=dtype))
+            return s
+
+        portal.synced_ball = make_shared(ball_dtype)
+        portal.synced_action_vel = make_shared(np.dtype([(k, float) for k in ("vx", "vy", "wz", "time")]))
+        portal.synced_stack_kick = make_shared(kick_dtype)
+        c = self.controller(portal)
+
+        self.assertEqual(c.tracked_ball_velocity(), (0.0, 0.0))
+        payload = dict(
+            status="tracking", position_robot=[1.0, -0.1], velocity_robot=[-1.2, 0.3],
+            position_std_m=0.05, since_seen_s=0.1,
+        )
+        portal._ball_handler(NS(data=json.dumps({"world_model": payload})))
+        self.assertEqual(c.tracked_ball()[:2], (1.0, -0.1))
+        self.assertEqual(c.tracked_ball_velocity(), (-1.2, 0.3))
+        # Missing or non-finite velocity_robot safely falls back to (0, 0) without losing position.
+        portal._ball_handler(NS(data=json.dumps({"world_model": {**payload, "velocity_robot": [float("nan"), 0.0]}})))
+        self.assertEqual(c.tracked_ball()[:2], (1.0, -0.1))
+        self.assertEqual(c.tracked_ball_velocity(), (0.0, 0.0))
+        portal.synced_ball.data["time"] -= 0.6
+        self.assertEqual(c.tracked_ball_velocity(), (0.0, 0.0))
+
+        # Kick request carries type, direction, and target speed; consumed once; non-finite sanitized.
+        self.assertIsNone(c.stack_kick_request())
+        portal._action_handler(NS(
+            velocity_valid=True, vx=0.0, vy=0.0, wz=0.0,
+            kick_type=2, KICK_NONE=0, kick_direction_rad=-0.25, kick_ball_speed_m_s=2.4,
+        ))
+        self.assertEqual(c.stack_kick_request(), (2, -0.25, 2.4))
+        self.assertIsNone(c.stack_kick_request())
+        portal._action_handler(NS(
+            velocity_valid=True, vx=0.0, vy=0.0, wz=0.0,
+            kick_type=1, KICK_NONE=0, kick_direction_rad=float("nan"), kick_ball_speed_m_s=-5.0,
+        ))
+        self.assertEqual(c.stack_kick_request(), (1, 0.0, 0.0))
+
+    def test_rolling_kick_feeds_velocity_direction_and_approaching_trigger(self):
+        soccer = importlib.import_module("tasks.bhuman.bhuman_soccer")
+        p = soccer.BHumanSoccerPolicy.__new__(soccer.BHumanSoccerPolicy)
+        p.cfg = soccer.BHumanSoccerPolicyCfg(
+            checkpoint_path="", kick_checkpoint_path="",
+            trigger_distance=0.8, rolling_trigger_distance=1.2, rolling_approach_speed=0.3,
+            strong=True, target_speed=1.5,
+        )
+        stick = NS(lin_vel_x=0.0, lin_vel_y=0.0, ang_vel_yaw=0.0)
+        seen, vel, reqs = [None], [(0.0, 0.0)], []
+        p.robot = NS(data=NS(
+            root_quat_w=torch.tensor([1.0, 0.0, 0.0, 0.0]),
+            root_ang_vel_b=torch.zeros(3),
+            joint_pos=torch.zeros(22),
+            joint_vel=torch.zeros(22),
+        ))
+        p.leg = torch.arange(12)
+        p.q_lo = torch.full((12,), -3.0)
+        p.q_hi = torch.full((12,), 3.0)
+        p.offset = torch.zeros(12)
+        p.last_target = torch.zeros(22)
+        p.t_base = 0.0
+        p.raw_freq = 0.0
+        p.old_ball = torch.zeros(2)
+        p.controller = NS(
+            vel_command=stick,
+            tracked_ball=lambda: seen[0],
+            tracked_ball_velocity=lambda: vel[0],
+            stack_kick_request=lambda: reqs.pop() if reqs else None,
+            stack_stop=lambda: ("", False),
+        )
+
+        def fresh():
+            p.time, p.chasing, p.chase_cmd, p._kick_until, p.kicks = 0.0, True, [0.0] * 3, None, 0
+            p._next_note, p.kick_heading = 0.0, 0.0
+            p._hold_until = p._after_until = p._held = None
+            p._hold_yaw = p._kick_t0 = p._trace_at = p._seen_at = 0.0
+            p.walking = False
+            p.ball_vel = torch.zeros(2)
+            p.kick_speed = p.cfg.target_speed
+            p.kick_strong = p.cfg.strong
+
+        # At 1.05 m: stationary or receding ball stays outside 0.8 m trigger; approaching pass triggers!
+        fresh()
+        seen[0], vel[0] = (1.05, 0.0, 0.1, 0.1), (0.0, 0.0)
+        self.assertIsNone(p._ball())
+        vel[0] = (0.8, 0.0)  # rolling away
+        self.assertIsNone(p._ball())
+        vel[0] = (-1.1, 0.2)  # rolling in toward robot
+        self.assertIsNotNone(p._ball())
+        self.assertEqual(p.kicks, 1)
+        self.assertTrue(torch.allclose(p._ball_velocity(), torch.tensor([-1.1, 0.2])))
+
+        # Check 59-dim _kick_obs carries clipped ball_vel * 0.1, pass direction, speed, and strong=False.
+        p.cfg.kick_from_stack = True
+        fresh()
+        seen[0], vel[0] = (0.6, 0.0, 0.1, 0.1), (-3.0, 0.0)  # > 2.0 m/s clipped to -2.0 m/s
+        reqs.append((2, 0.35, 2.5))  # KICK_PASS, +0.35 rad, 2.5 m/s
+        ball_pos = p._ball()
+        self.assertIsNotNone(ball_pos)
+        self.assertAlmostEqual(p._kick_direction(), 0.35, places=5)
+        self.assertAlmostEqual(p._kick_target_speed(), 2.5, places=5)
+        self.assertFalse(p._kick_strong())
+        obs = p._kick_obs(torch.tensor([0.0, 0.0, -1.0]), ball_pos)
+        self.assertEqual(obs.shape, (59,))
+        # Indices: 3+3+2+1+2+12+12+12+1 = 48 -> [48:51] flags, [51:54] ball_vel*0.1, [54:56] sin/cos, [56] speed*0.1
+        self.assertAlmostEqual(float(obs[48]), 0.0, places=5)  # strong=False for KICK_PASS
+        self.assertAlmostEqual(float(obs[51]), -0.2, places=5)  # clipped -2.0 * 0.1
+        self.assertAlmostEqual(float(obs[52]), 0.0, places=5)
+        self.assertAlmostEqual(float(obs[56]), 0.25, places=5)  # 2.5 * 0.1
 
     # --- the remote ------------------------------------------------------------
 

@@ -1469,30 +1469,40 @@ class BallChaseVision(Node):
             self.get_logger().error(f'Chase diagnostics publication failed: {error}',
                                     throttle_duration_sec=5.0)
 
-    def _ball_in_robot_frame(self, out):
-        """The tracked ball as [ahead, left] of base_frame's origin on the floor (m), its heading
-        only: the trunk's tilt does not matter. None without a confirmed ball or a transform."""
+    def _ball_state_in_robot_frame(self, out):
+        """The tracked ball position [ahead, left] (m) and velocity [vx, vy] (m/s) in base_frame's
+        yaw-only frame (trunk tilt does not matter). (None, None) without a track or transform."""
         if out is None or out.status not in (TRACKING, COASTING):
-            return None
+            return None, None
         try:
             rotation, position = self._lookup_transform(
                 self.odom_frame, self.base_frame, None, "odom_tf")
         except _FrameRejected:
-            return None
+            return None, None
         yaw = math.atan2(rotation[1, 0], rotation[0, 0])
-        dx, dy = float(out.x[0]) - position[0], float(out.x[1]) - position[1]
         c, s = math.cos(yaw), math.sin(yaw)
-        return [float(c * dx + s * dy), float(c * dy - s * dx)]
+        dx, dy = float(out.x[0]) - position[0], float(out.x[1]) - position[1]
+        vx, vy = float(out.x[2]), float(out.x[3])
+        pos_robot = [float(c * dx + s * dy), float(c * dy - s * dx)]
+        vel_robot = [float(c * vx + s * vy), float(c * vy - s * vx)]
+        return pos_robot, vel_robot
+
+    def _ball_in_robot_frame(self, out):
+        """The tracked ball as [ahead, left] of base_frame's origin on the floor (m), its heading
+        only: the trunk's tilt does not matter. None without a confirmed ball or a transform."""
+        return self._ball_state_in_robot_frame(out)[0]
 
     def _world_status(self, out, chase, reason: str, now_ros: float) -> dict:
         def floats(values):
             return [float(v) for v in values]
+        pos_robot, vel_robot = self._ball_state_in_robot_frame(out)
         return {
             "status": world_model.STATUS_NAMES[out.status if out is not None else NO_TRACK],
             "frame_id": self.odom_frame,
             "position": floats(out.x[:2]) if out is not None else None,
-            "position_robot": self._ball_in_robot_frame(out),
+            "position_robot": pos_robot,
             "velocity": floats(out.x[2:]) if out is not None else None,
+            "velocity_robot": vel_robot,
             "position_std_m": (float(math.sqrt(max(out.P[0, 0], out.P[1, 1])))
                                if out is not None else None),
             "since_seen_s": float(now_ros - out.last_seen) if out is not None else None,

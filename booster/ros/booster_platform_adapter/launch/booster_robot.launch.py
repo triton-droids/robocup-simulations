@@ -61,6 +61,7 @@ def _build_booster_nodes(context):
                 'sdk_domain_id': int(arg('sdk_domain_id').perform(context)),
                 'network_interface': arg('network_interface').perform(context),
                 'robot_name': arg('robot_name').perform(context),
+                'head_only': _flag(context, 'head_only'),
                 'use_soccer_mode': _flag(context, 'use_soccer_mode'),
                 'estop_mode': arg('estop_mode').perform(context),
                 'require_estop_mode': req_estop,
@@ -215,6 +216,10 @@ def generate_launch_description():
         DeclareLaunchArgument('sdk_domain_id', default_value='0'),
         DeclareLaunchArgument('network_interface', default_value=''),
         DeclareLaunchArgument('robot_name', default_value=''),
+        DeclareLaunchArgument(
+            'head_only', default_value='false', choices=['true', 'false'],
+            description='Forward RotateHead only and allow kCustom mode (for booster_deploy RL policies)',
+        ),
         DeclareLaunchArgument('use_soccer_mode', default_value='false'),
         DeclareLaunchArgument(
             'estop_mode', default_value='kDamping',
