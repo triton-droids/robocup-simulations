@@ -250,7 +250,8 @@ class FootballDetector:
 
     def __init__(self, model_path=None, confidence=0.30, device='cpu',
                  mono_size_cfg=None, ball_radius_m=None, near_model_path=None,
-                 clock=time.monotonic, *, sahi_fallback=False, sahi_crop_confidence=0.49):
+                 clock=time.monotonic, *, sahi_fallback=False, sahi_crop_confidence=0.49,
+                 npu_model=None, crop_first=False):
         cv2.setNumThreads(1)
         from .assets import assets_directory
         if not 0.0 < confidence <= 1.0:
@@ -258,6 +259,8 @@ class FootballDetector:
         if not 0.0 < sahi_crop_confidence <= 1.0:
             raise ValueError('sahi_crop_confidence must be in (0, 1]')
         self.sahi_fallback = sahi_fallback
+        self.crop_first = crop_first and sahi_fallback
+        self._tile = 0
         self.sahi_crop_confidence = float(sahi_crop_confidence)
         path=Path(model_path or 'td-perception-vio-544x640.onnx')
         if path.name == str(path):  # a bare file name is a bundled model
@@ -296,6 +299,21 @@ class FootballDetector:
                 self.device='cpu'
                 self.engine_path=None
                 self.fallback_reason=f'{type(exc).__name__}: {exc}'
+        if npu_model:
+            # The CPU session above stays loaded: it takes over if the NPU fails, now or later.
+            npu = Path(npu_model)
+            if npu.name == str(npu):
+                npu = assets_directory() / npu
+            try:
+                from .npu import NpuRunner
+                if self.input_hw != (640, 640) or self.session is None:
+                    raise ValueError('the NPU needs a 640x640 CPU model beside it')
+                self._runner = NpuRunner(npu)
+                self.device = 'npu'
+                self.engine_path = npu
+                self.fallback_reason = None
+            except Exception as exc:
+                self.fallback_reason = f'{type(exc).__name__}: {exc}'
         self._near_session=None
         if near_model_path and self.device == 'cpu':
             near=Path(near_model_path)
@@ -329,6 +347,13 @@ class FootballDetector:
         """Inference on the letterboxed uint8 image of the input size."""
         if self.device == 'gpu':
             return self._runner.run_image(image)
+        if self.device == 'npu':
+            try:
+                return self._runner.run_image(image)
+            except Exception as exc:
+                self.device = 'cpu'
+                self.engine_path = None
+                self.fallback_reason = f'{type(exc).__name__}: {exc}'
         tensor=np.ascontiguousarray(image.transpose(2,0,1)[None],dtype=np.float32)/255
         return self._infer(tensor)
 
@@ -420,9 +445,53 @@ class FootballDetector:
             box = crop_box_to_image(u, v, bw, bh, roi, w, h)
             yield DetectionBox('0', score, *box)
 
+    def _whole_boxes(self, rgb, roi):
+        """Crop boxes without those cut by the crop itself: their size and centre are wrong."""
+        h, w = rgb.shape[:2]
+        for d in self._crop_boxes(rgb, roi, self.sahi_crop_confidence):
+            if not ((roi.x > 0 and d.u - d.bw / 2 < roi.x + 2)
+                    or (roi.x + roi.width < w and d.u + d.bw / 2 > roi.x + roi.width - 2)
+                    or (roi.y > 0 and d.v - d.bh / 2 < roi.y + 2)
+                    or (roi.y + roi.height < h and d.v + d.bh / 2 > roi.y + roi.height - 2)):
+                yield d
+
+    def _search_crop_first(self, rgb, roi_hint_uv, roi_zoom_scale):
+        """Enlarge the place the ball should be in, then the whole image, then one tile per frame.
+
+        In the whole image the model loses a ball narrower than about 28 px, 1.4 m away on the K1.
+        A followed ball costs one inference, a lost one two or three instead of up to six.
+        """
+        h, w = rgb.shape[:2]
+        now = self._clock()
+        center = roi_hint_uv() if callable(roi_hint_uv) else roi_hint_uv
+        if center is None and self._last_box is not None and now - self._last_box[0] <= self.NEAR_MAX_AGE_S:
+            center = self._last_box[1:3]
+        crop = []
+        if center is not None:
+            roi = compute_roi_window(w, h, prior_uv=center, zoom_scale=roi_zoom_scale)
+            if roi.source == 'prior_3d':
+                self.last_search = 'crop'
+                crop = list(self._whole_boxes(rgb, roi))
+                if crop and now - self._full_at < self.FULL_EVERY_S:
+                    yield from crop
+                    crop = []   # none of them had a usable range
+        # Now and then the whole image too, or a wrong ball in the crop would be followed for good.
+        self._full_at = now
+        self.last_search = 'full'
+        full = [DetectionBox('0', *box) for box in self._detect_boxes(rgb)]
+        yield from sorted(merge_detections_nms(full, crop), key=lambda d: -d.score)
+        tiles = list(sahi_tiles(w, h))
+        if tiles:
+            self.last_search = 'sahi'
+            self._tile = (self._tile + 1) % len(tiles)
+            yield from self._whole_boxes(rgb, tiles[self._tile])
+
     def _search(self, rgb, roi_hint_uv, roi_zoom_enable, roi_zoom_scale):
         """Yield candidates lazily so a successful range estimate ends the search."""
         h, w = rgb.shape[:2]
+        if self.crop_first and roi_zoom_enable and w >= 160 and h >= 120:
+            yield from self._search_crop_first(rgb, roi_hint_uv, roi_zoom_scale)
+            return
         near = self._detect_near(rgb)
         if near and self.sahi_fallback:
             self.last_search = 'near'
@@ -497,7 +566,8 @@ class FootballDetector:
             self.last_confidence = float(det.score)
             self._last_box = (self._clock(), det.u, det.v, det.bw, det.bh)
             return point
-        self._last_box = None
+        if not self.crop_first:   # there its age limits it: one miss is no reason to look elsewhere
+            self._last_box = None
         return None
 
 

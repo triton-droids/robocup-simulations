@@ -841,6 +841,15 @@ def point_from_color_box_fused(
             )
             if raw_est is not None:
                 unscaled_z = raw_est[0]
+        if size_est is None and z_stereo_surface is not None:
+            # The box is too narrow or too clipped to measure the ball, so nothing checks the depth.
+            # Hiding part of a ball only shrinks its box: the longer side still gives the farthest it
+            # can be. A depth well beyond that is the background; the caller then searches on.
+            a, b = (u - k[0, 2]) / k[0, 0], (v - k[1, 2]) / k[1, 1]
+            span = active_scale * max(bw / (k[0, 0] * math.hypot(1.0, a)), bh / (k[1, 1] * math.hypot(1.0, b)))
+            radius_m = 0.5 * mono_cfg.ball_diameter_m if ball_radius_m is None else ball_radius_m
+            if (z_stereo_surface + radius_m) * span > mono_cfg.consistency_max_ratio * mono_cfg.ball_diameter_m:
+                z_stereo_surface = None
 
     # 3. Fuse stereo + size (or fallback cleanly when mono_cfg is disabled).
     if mono_cfg is not None and mono_cfg.enabled:

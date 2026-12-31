@@ -130,6 +130,22 @@ ros2 launch booster_k1_vision k1_vision.launch.py \
   params_file:="$(ros2 pkg prefix --share booster_k1_vision)/config/k1_vision_lab_int8.yaml"
 ```
 
+### YOLO26n on the K1's NPU (experimental, off by default)
+
+The [NPU profile](config/k1_vision_lab_npu.yaml) runs the lab YOLO26n on the K1's Hexagon NPU and falls
+back to the CPU model if the NPU cannot be opened or fails. It also sets `crop_first`: the place the
+ball should be in is enlarged and searched before the whole image, because the model loses a small ball
+in the whole image. Build the library on the robot, before building the workspace:
+
+```bash
+npu/build.sh assets
+```
+
+Do not walk or kick with this profile yet. The whole robot hung while the soccer stack ran on the NPU
+held at its TURBO voltage. The library now lets the clocks follow the load, up to the nominal voltage;
+no hang has been seen since, but only without walking, kicking or recording, and the cause is not proven.
+The [NPU record](assets/HSL_YOLO26N_LAB_R3_NPU_SOURCE.json) says where the model comes from.
+
 The launch file isolates the legacy chase request on `/ball_chase/legacy_cmd_vel`.
 Kick and shoot are disabled. The upstream custom-humanoid shooting mode needs that robot's
 leg model and localization packages and is outside the K1 vision configuration.

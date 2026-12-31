@@ -67,3 +67,20 @@ def test_no_valid_stereo_depth_uses_ball_size():
         point, fusion = point_from_color_box_fused(u, v, size, size, depth, K, W, H, mono_cfg=CFG)
         assert fusion.source == "mono_size"
         assert point[4] == pytest.approx(2.095, abs=0.02)
+
+
+@pytest.mark.parametrize("bw,bh", [(17, 25), (25, 15)])
+def test_background_depth_is_rejected_when_the_box_is_too_narrow_to_measure(bw, bh):
+    # 2026-12-31: a still ball at about 1.8 m read 3.9 m whenever its box came out this narrow.
+    u, v = 363, 263
+    background, ball = (np.full((H, W), z, np.float32) for z in (3.8, 1.7))
+    assert point_from_color_box_fused(u, v, bw, bh, background, K, W, H, mono_cfg=CFG) is None
+    point, fusion = point_from_color_box_fused(u, v, bw, bh, ball, K, W, H, mono_cfg=CFG)
+    assert fusion.source == "stereo" and point[4] == pytest.approx(1.7)
+
+
+def test_near_ball_clipped_at_a_corner_keeps_its_depth():
+    # Only part of the ball is in the image, so its box is small for the distance.
+    depth = np.full((H, W), 0.4, np.float32)
+    point, fusion = point_from_color_box_fused(15, H - 20, 30, 40, depth, K, W, H, mono_cfg=CFG)
+    assert fusion.source == "stereo" and point[4] == pytest.approx(0.4)

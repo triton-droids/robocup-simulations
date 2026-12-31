@@ -155,7 +155,10 @@ class BallChaseVision(Node):
         # ('' = always the whole image), and the most images searched per second (0 = no limit).
         self.declare_parameter("near_model_path", "")
         self.declare_parameter("max_detection_rate_hz", 0.0)
+        self.declare_parameter("npu_model", "")
+        self.declare_parameter("npu_detection_rate_hz", 0.0)
         self.declare_parameter("sahi_fallback", False)
+        self.declare_parameter("crop_first", False)
         self.declare_parameter("sahi_crop_confidence", 0.49)
         self.declare_parameter("roi_zoom_enable", False)
         self.declare_parameter("roi_zoom_scale", 2.0)
@@ -280,7 +283,9 @@ class BallChaseVision(Node):
                                               ball_radius_m=self.ball_radius,
                                               near_model_path=str(self.get_parameter('near_model_path').value) or None,
                                               sahi_fallback=self.get_parameter('sahi_fallback').value,
-                                              sahi_crop_confidence=self.get_parameter('sahi_crop_confidence').value)
+                                              sahi_crop_confidence=self.get_parameter('sahi_crop_confidence').value,
+                                              npu_model=str(self.get_parameter('npu_model').value) or None,
+                                              crop_first=self.get_parameter('crop_first').value)
             if getattr(self._detector, 'fallback_reason', None):
                 self.get_logger().warning(
                     f'Football detector fell back to CPU ONNXRuntime ({self._detector.fallback_reason})')
@@ -566,10 +571,18 @@ class BallChaseVision(Node):
             self._frame_ready.set()
 
     def _inference_loop(self):
-        rate = float(self.get_parameter("max_detection_rate_hz").value)
-        period = 1.0 / rate if rate > 0.0 else 0.0
+        cpu_rate = float(self.get_parameter("max_detection_rate_hz").value)
+        npu_rate = float(self.get_parameter("npu_detection_rate_hz").value)
         next_start = 0.0
+        device = getattr(self._detector, "device", None)
         while not self._worker_stop.is_set():
+            if getattr(self._detector, "device", None) != device:
+                # The NPU failed while running. The CPU cannot keep its rate: go back to the CPU's.
+                device = self._detector.device
+                self.get_logger().error(
+                    f"Football detector now on {device}: {self._detector.fallback_reason}")
+            rate = npu_rate if device == "npu" else cpu_rate
+            period = 1.0 / rate if rate > 0.0 else 0.0
             # Wait before taking the pending frame, so that it is the newest one.
             wait = next_start - time.monotonic()
             if wait > 0.0 and self._worker_stop.wait(wait):

@@ -10,7 +10,8 @@ setup(
     data_files=[
         ("share/ament_index/resource_index/packages", ["resource/" + name]),
         ("share/" + name, ["package.xml", "README.md", "requirements.txt"]),
-        ("share/" + name + "/assets", glob("assets/*.onnx") + glob("assets/*.json")),
+        ("share/" + name + "/assets", glob("assets/*.onnx") + glob("assets/*.json")
+         + glob("assets/*.bin") + glob("assets/*.so")),
         ("share/" + name + "/config", glob("config/*.yaml")),
         ("share/" + name + "/launch", glob("launch/*.launch.py")),
     ],
