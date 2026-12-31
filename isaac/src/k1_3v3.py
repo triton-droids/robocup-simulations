@@ -1471,7 +1471,13 @@ def k1_3v3(run: antioch.ScenarioRun,
     with open(path, "w") as f:
         json.dump({**result, "events": events}, f, indent=2)
     run.add_artifact(path)
+    # Full events/kick_outcomes live in the isaac3v3.json artifact; sending
+    # them as results blew Antioch's 64 KB result budget at 540 s (both
+    # balanced540 runs errored after completing). Send counts instead.
+    run.add_result("kick_outcomes_total", len(kick_outcomes))
     for k, v in result.items():
+        if k in ("events", "kick_outcomes"):
+            continue
         run.add_result(k, v)
     total_kicks = sum(p.kicks for p in players)
     run.check("match played (kicks happened)",
