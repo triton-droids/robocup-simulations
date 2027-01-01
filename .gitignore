@@ -19,3 +19,6 @@ __pycache__/
 /booster/.venv/
 MUJOCO_LOG.TXT
 .antioch/
+
+# Unified K1 colcon workspace (booster/scripts/k1_workspace.sh)
+booster/ws/

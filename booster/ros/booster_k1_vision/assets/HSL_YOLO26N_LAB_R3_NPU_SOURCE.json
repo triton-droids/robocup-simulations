@@ -1,0 +1,9 @@
+{
+  "file": "hsl-yolo26n-lab-r3-npu-a16.bin",
+  "sha256": "06699da349438663bd87037a717c62c6cde986f73afa77343a389c159ac9aa46",
+  "source": "hsl-yolo26n-lab-r3.onnx (float32, same training as hsl-yolo26n-lab-int8.onnx; not in this repository)",
+  "source_sha256": "09639fb13cf1fa027ef0922bad13ed1e894eddda7aee3f301d6b06fea33dc180",
+  "tool": "Qualcomm QAIRT/QNN 2.28 from the K1's own /opt/qcom/qirp-sdk: qairt-converter, qairt-quantizer, context binary for HTP v73",
+  "quantization": "8-bit weights, 16-bit activations, calibrated on lab images",
+  "graph": "cut at the six head convolutions; booster_k1_vision/npu.py decodes the boxes"
+}

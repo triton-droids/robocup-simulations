@@ -1,0 +1,189 @@
+{
+  "source": {
+    "path": "assets/hsl-yolo26n.onnx",
+    "sha256": "ee987e48d90d589d9fb5838ea6140fd44d0c46e7b56c515c254aaf48d0940b45",
+    "record": "assets/HSL_YOLO26N_SOURCE.json"
+  },
+  "quantized": {
+    "path": "assets/hsl-yolo26n-int8.onnx",
+    "sha256": "c9360eef5252f14f482c5ee7433a623ce2de527b074ad7a53b11f93a64c13280",
+    "bytes": 3127632,
+    "script": "scripts/quantize_yolo26n.py quantize"
+  },
+  "quantization": {
+    "tool": "onnxruntime.quantization.quantize_static (onnxruntime 1.31.1, onnx 1.23.2)",
+    "format": "QDQ",
+    "activations": "uint8, asymmetric, per tensor",
+    "weights": "int8, symmetric, per channel",
+    "calibration_method": "MinMax",
+    "reduce_range": false,
+    "float32_tail": "detect-head output convs cv2.*.2/cv3.*.2 and everything downstream (anchor decode, concat, sigmoid); quantizing it collapses ball AP50 to 0",
+    "excluded_nodes": [
+      "/model.23/cv2.0/cv2.0.2/Conv",
+      "/model.23/Reshape",
+      "/model.23/cv2.1/cv2.1.2/Conv",
+      "/model.23/Reshape_1",
+      "/model.23/cv2.2/cv2.2.2/Conv",
+      "/model.23/Reshape_2",
+      "/model.23/Concat",
+      "/model.23/cv3.0/cv3.0.2/Conv",
+      "/model.23/Reshape_3",
+      "/model.23/cv3.1/cv3.1.2/Conv",
+      "/model.23/Reshape_4",
+      "/model.23/cv3.2/cv3.2.2/Conv",
+      "/model.23/Reshape_5",
+      "/model.23/Concat_1",
+      "/model.23/Shape",
+      "/model.23/Gather",
+      "/model.23/Add",
+      "/model.23/Div",
+      "/model.23/Mul",
+      "/model.23/Slice",
+      "/model.23/Mul_1",
+      "/model.23/Slice_1",
+      "/model.23/Sub",
+      "/model.23/Add_1",
+      "/model.23/Add_2",
+      "/model.23/Div_1",
+      "/model.23/Sub_1",
+      "/model.23/Concat_2",
+      "/model.23/Mul_2",
+      "/model.23/Sigmoid",
+      "/model.23/Concat_3"
+    ]
+  },
+  "calibration": {
+    "dataset": "HSLVision test split (td_perception_camera/humanoid_vision/models/eval_pipeline/data/hslvision/images/test), images not stored in this repository",
+    "split": "sorted by file name; every 8th image (index % 8 == 0) calibrates, all others are held out for evaluation",
+    "total_images": 911,
+    "calibration_images": 114,
+    "calibration_names_sha256": "5216682e7f002e8be6334795828dc0fa637b21b77b11d0e46ec72ea546eccd32",
+    "held_out_images": 797,
+    "held_out_names_sha256": "9ce48edaf3398e70b6d2b7ca3be4c0498e5624fceedeb7b12a1559708354e717",
+    "preprocessing": "RGB uint8, letterbox 640x640 pad 114, float32 scale, int-truncated size, NCHW / 255 (FootballDetector._detect_boxes with sahi_fallback)"
+  },
+  "benchmark": {
+    "metric": "ball AP50 on held-out images (COCO 101-point, IoU 0.5, min conf 0.001, NMS 0.45); precision/recall at conf 0.25",
+    "latency": "median session.run on one held-out image, CPUExecutionProvider, intra_op_num_threads=1, graph optimizations on",
+    "cpu": "11th Gen Intel(R) Core(TM) i7-1165G7 @ 2.80GHz",
+    "onnxruntime": "1.31.1",
+    "results": {
+      "fp32": {
+        "file_bytes": 9812217,
+        "held_out": {
+          "images": 797,
+          "balls": 428,
+          "ap50": 0.9393,
+          "precision_at_0.25": 0.9472,
+          "recall_at_0.25": 0.9229
+        },
+        "full_set": {
+          "images": 911,
+          "balls": 498,
+          "ap50": 0.9396,
+          "precision_at_0.25": 0.9446,
+          "recall_at_0.25": 0.9237
+        },
+        "cpu_1thread": {
+          "median_ms": 86.8,
+          "p90_ms": 88.5
+        },
+        "speedup_vs_fp32": 1.0
+      },
+      "int8": {
+        "file_bytes": 3127632,
+        "held_out": {
+          "images": 797,
+          "balls": 428,
+          "ap50": 0.9372,
+          "precision_at_0.25": 0.9467,
+          "recall_at_0.25": 0.9136
+        },
+        "full_set": {
+          "images": 911,
+          "balls": 498,
+          "ap50": 0.9389,
+          "precision_at_0.25": 0.9441,
+          "recall_at_0.25": 0.9157
+        },
+        "cpu_1thread": {
+          "median_ms": 51.92,
+          "p90_ms": 54.59
+        },
+        "speedup_vs_fp32": 1.67
+      },
+      "fp16": {
+        "file_bytes": 4972701,
+        "held_out": {
+          "images": 797,
+          "balls": 428,
+          "ap50": 0.9393,
+          "precision_at_0.25": 0.9472,
+          "recall_at_0.25": 0.9229
+        },
+        "full_set": {
+          "images": 911,
+          "balls": 498,
+          "ap50": 0.9396,
+          "precision_at_0.25": 0.9465,
+          "recall_at_0.25": 0.9237
+        },
+        "cpu_1thread": {
+          "median_ms": 91.45,
+          "p90_ms": 94.06
+        },
+        "speedup_vs_fp32": 0.95,
+        "sha256": "118352bb7d2b8173f2e0a953ac3454e07543716d73e2b541c2e6d571a00148ad"
+      },
+      "a16w8": {
+        "file_bytes": 3141574,
+        "held_out": {
+          "images": 797,
+          "balls": 428,
+          "ap50": 0.9366,
+          "precision_at_0.25": 0.9444,
+          "recall_at_0.25": 0.9136
+        },
+        "full_set": {
+          "images": 911,
+          "balls": 498,
+          "ap50": 0.9372,
+          "precision_at_0.25": 0.9421,
+          "recall_at_0.25": 0.9157
+        },
+        "cpu_1thread": {
+          "median_ms": 182.3,
+          "p90_ms": 205.52
+        },
+        "speedup_vs_fp32": 0.48,
+        "sha256": "f6f002ebe89cb7d6e8a536c88f04574604b4f6451814f503535339fe4e5b0e30"
+      },
+      "int8-full": {
+        "file_bytes": 3141951,
+        "held_out": {
+          "images": 797,
+          "balls": 428,
+          "ap50": 0.0,
+          "precision_at_0.25": 0.0,
+          "recall_at_0.25": 0.0
+        },
+        "full_set": {
+          "images": 911,
+          "balls": 498,
+          "ap50": 0.0,
+          "precision_at_0.25": 0.0,
+          "recall_at_0.25": 0.0
+        },
+        "cpu_1thread": {
+          "median_ms": 50.2,
+          "p90_ms": 53.16
+        },
+        "speedup_vs_fp32": 1.73,
+        "sha256": "85dd8ac19b848ff8bf122f38c5e0d3b1f259346ca6daac23134712c3c13219de"
+      }
+    },
+    "not_in_repository": "fp16, a16w8 and int8-full are rebuilt on demand with `scripts/quantize_yolo26n.py benchmark`"
+  },
+  "class_0": "ball",
+  "license_from_model_metadata": "AGPL-3.0 License (https://ultralytics.com/license)"
+}

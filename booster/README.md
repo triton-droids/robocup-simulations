@@ -17,9 +17,10 @@ was trained with a size 1 ball on a flat floor.
 | `policies/k1_kick.pt` | The current kick policy (gated: walk part = `k1_walk.pt`), on clip `kick_R_p000_t01_swing15` | ours, see `policies/UPSTREAM.txt` |
 | `policies/k1_kick_aim.pt` | The aimed kick: same clip, follows the aim input (±15°); needs the ball seen through the kick, so not the default | ours, see `policies/UPSTREAM.txt` |
 | `policies/k1_kick_v1.pt`, `*_critic*.pt` | The first kick (clip `kick_R_p000_t01`) and the critics training starts from | ours |
-| `policies/bhuman/*.onnx` | B-Human's K1 walk and kicks (RoboCup 2026), to compare with ours | B-Human (their license), see `policies/bhuman/UPSTREAM.txt` |
+| `policies/bhuman/*.onnx` | B-Human's K1 walk, kicks and get-up (RoboCup 2026), to compare with ours | B-Human (their license), see `policies/bhuman/UPSTREAM.txt` |
 | `bhuman_k1.py` | Runs B-Human's networks in MuJoCo, fed as their robot code feeds them | ours, from B-Human's `WalkingEngine.cpp` |
-| `deploy_sim.py` | Rehearses a `booster_deploy` task in MuJoCo, headless, with the robot's code path; `--hang` welds the trunk (gantry), `--track` prints per-joint tracking and torque | ours |
+| `bhuman_getup.py` | Runs B-Human's get-up (fast, then slow) in MuJoCo and hands over to their walk; success table or video | ours, from B-Human's `GetUpEngine.cpp` |
+| `deploy_sim.py` | Rehearses a `booster_deploy` task in MuJoCo, headless, with the robot's code path; `--hang` welds the trunk (gantry), `--lying` starts on the floor, `--track` prints per-joint tracking and torque | ours |
 | `walk_robustness.py` | Booster's walk against B-Human's under latency, friction, mass, gain, push and sensor errors | ours |
 | `k1_ankle.py` | The real ankle's two-motor linkage as torque limits (80 % of peak): table from Booster's parallel model, numpy and torch; `--report` | ours |
 | `sysid/record.py` | Runs on the robot: records `/low_state` and `/joint_ctrl` (subscribes only) for system identification | ours |
@@ -31,12 +32,28 @@ was trained with a size 1 ball on a flat floor.
 | `motions/*.pt` | Retargeted K1 kick clips (50 Hz), made from our own videos | ours, `~/UCSD/droid/models` (`kick.sh`) |
 | `tests/` | Checks that `k1_mjlab` matches the contract and `k1_walk.py`, and the `booster_deploy` tasks in MuJoCo | ours |
 | `booster_deploy/` | Submodule: our fork of Booster's deployment code, runs policies on the robot | `triton-droids/booster_deploy` (Apache-2.0), forked at `7bb1462`, our work on branch `k1-kick` |
+| `ros/` | ROS 2 platform packages (`booster_sdk_client`, `booster_platform_adapter`) bridging `triton-droids/embedded` to Booster's high-level API, plus `sdk_backend:=mujoco` simulated K1 — see [ros/booster_platform_adapter/README.md](ros/booster_platform_adapter/README.md) | ours (moved from `triton-droids/embedded`) |
 
 After cloning, fetch the submodule with `git submodule update --init booster/booster_deploy`.
 `git submodule update --remote booster/booster_deploy` moves it to the latest `k1-kick`.
 
 The files copied from Booster are unchanged. Each folder's `UPSTREAM.txt` names
 the upstream commit, so later changes upstream can be compared with `git diff`.
+
+## Unified K1 workspace (`booster/scripts/k1_workspace.sh`)
+
+This repository is completely self-contained for Booster K1 via two git submodules:
+- `booster/humanoid_universal/` (`triton-droids/humanoid_universal` — 12 cross-platform universal ROS 2 packages)
+- `booster/booster_deploy/` (`triton-droids/booster_deploy` — `K1_walk_rough_v1.onnx`, `K1_kick_rolling_v1.onnx`, `K1_getup.onnx`)
+- `booster/ros/` (plug-and-play K1 packages: `booster_sdk_client`, `booster_platform_adapter`, `booster_k1_vision`)
+
+```bash
+git clone --recursive -b k1-platform-adapter https://github.com/triton-droids/robocup-simulations.git
+cd robocup-simulations
+booster/scripts/k1_workspace.sh build --sequential           # Universal + all 3 K1 ROS pkgs -> booster/ws/
+booster/scripts/k1_workspace.sh launch rl_soccer             # Auto-routes platform=booster_k1 (uses booster_k1_vision R3 INT8)
+booster/scripts/k1_workspace.sh deploy k1_soccer_bt_kick_v1  # Or k1_soccer_bt_ours_v1 / k1_bhuman_getup
+```
 
 ## Run the walking policy
 
@@ -240,6 +257,27 @@ PYTHONPATH=booster mjlab/.venv/bin/python -m k1_mjlab.scripts.kick_table --polic
 PYTHONPATH=booster mjlab/.venv/bin/python -m k1_mjlab.scripts.kick_table --sim mujoco --ball \
     --stance-gate --out runs/kick_table/k1_kick_mujoco_ball
 ```
+
+### B-Human's get-up
+
+`bhuman_getup.py` runs their two get-up networks in plain MuJoCo, sequenced as
+their `GetUpEngine.cpp` does: the fast one at once, and if it fails the slow one
+after 2 s limp and a prepare pose, three tries in all. Then `bhuman_k1.py`'s
+walk takes over. The robot starts face down, face up, on either side, or pushed
+over while walking. `--physics random` draws friction, delay, gains and trunk
+mass from the walk training's ranges. For the robot, the slow one is the
+`booster_deploy` task `k1_bhuman_getup`
+([below](#get-up-on-the-robot-k1_bhuman_getup)).
+
+```bash
+PYTHONPATH=booster mjlab/.venv/bin/python booster/bhuman_getup.py                     # success table (1 min)
+PYTHONPATH=booster mjlab/.venv/bin/python booster/bhuman_getup.py --physics nominal \
+    --video runs/bhuman/getup.mp4                                                     # one of each start
+PYTHONPATH=booster mjlab/.venv/bin/python booster/bhuman_getup.py --policies slow     # without the fast one
+```
+
+The fast one pushes off the floor with the head for a moment. Check what the
+head and its cameras take before running it on the robot.
 
 ### B-Human's kick training, ported (`Booster-K1-BKick`)
 
@@ -460,6 +498,56 @@ are `BHumanKickPolicyCfg` fields (`ball_xy`, `kick_direction`, `kick_s`).
 python scripts/deploy.py --task k1_bhuman_kick --exit-mode walking --max-speed 0.3 --max-yaw 0.5
 # X, then A, let it stand still, then k
 ```
+
+### Get-up on the robot (`k1_bhuman_getup`)
+
+B-Human's slow get-up, then `k1_bhuman_walk`, for a robot lying on the floor
+(`booster_deploy/tasks/bhuman/bhuman_getup.py`). X takes 1 s to move the limp
+robot to the start pose and holds it (the walk tasks refuse X unless the robot
+is upright). A starts the get-up: up after 4.5 s from face down, 5 s from face
+up. Then it steps in place for 1 s, stands, and the sticks drive the walk (they
+count only once they were released). One try: when the trunk leaves the range
+expected at that moment, or the robot is not up in time, or it falls later, the
+run ends in damping mode and the robot goes limp. It does not get up again by
+itself.
+
+```bash
+PYTHONPATH=booster mjlab/.venv/bin/python booster/deploy_sim.py --task k1_bhuman_getup --handover \
+    --lying back --video runs/deploy/getup_back.mp4     # also front, left, right; --seed for another pose
+```
+
+**Not yet run on the robot.** Copy it into a folder of its own, so that the
+`~/triton/booster_deploy` others use stays as it is:
+
+```bash
+rsync -av --delete --exclude .git booster/booster_deploy/ booster@192.168.10.102:~/triton/booster_deploy_getup/
+```
+
+First runs: a mat of at least 2 x 2 m, one person at the emergency stop (LT +
+Back), one holding the gantry rope. The rope stays slack during the get-up and
+only catches a fall; it must not pass the arms. Hands and cables clear of the
+robot. Go on to the next step only when the last one looked right.
+
+1. DAMP (LT + Back), the robot laid face up, legs straight, arms beside it. A
+   fall leaves it in PROTECT, where Custom mode is refused: DAMP clears it.
+2. Read only: `ros2 topic echo /low_state --field imu_state --once`. Pitch
+   (`rpy[1]`) must be about -1.57 face up and +1.57 face down. If not, stop:
+   the get-up would see the wrong side.
+3. In a second shell start the recorder (`sysid/record.py`, below).
+4. `source ~/triton/env.sh && cd ~/triton/booster_deploy_getup`, then
+   `python scripts/deploy.py --task k1_bhuman_getup --max-speed 0.3 --max-yaw 0.5`.
+5. **X only.** The legs straighten and the arms move to the robot's sides in 1 s,
+   and stay stiff. Wait 10 s, then Ctrl+C: limp. This shows whether the
+   firmware leaves a lying robot in Custom mode. It may enter PROTECT by itself
+   on a fall; Booster's manual does not say what it does in Custom. If the
+   robot goes limp before Ctrl+C, stop here.
+6. **X, then A, face up.** It should print `up` after about 5 s and stand. Leave
+   the sticks alone for 5 s, then walk slowly. Ctrl+C with the rope taut: it
+   goes limp. Three good runs before the next step.
+7. The same face down (the arms push harder), then lying on a side.
+
+If it prints `gave up`, note the line: it names the trunk angle and the time.
+Look at the recording before trying again, not at the thresholds.
 
 `k1_sysid_chirp` (`booster_deploy/tasks/sysid/`) is for system identification
 and **only for a robot hanging on a gantry**, feet off the ground, someone at

@@ -1,0 +1,172 @@
+{
+  "source": {
+    "base_checkpoint": "assets/hsl-yolo26n.pt",
+    "base_checkpoint_sha256": "ae34e22fcdd7598e5cba8ff7e4d787e5498c2ba55d2c565d247018c23c980b5f",
+    "base_onnx_record": "assets/HSL_YOLO26N_SOURCE.json",
+    "fp32_finetuned_sha256": "09639fb13cf1fa027ef0922bad13ed1e894eddda7aee3f301d6b06fea33dc180",
+    "fp32_finetuned_bytes": 9812229
+  },
+  "quantized": {
+    "path": "assets/hsl-yolo26n-lab-int8.onnx",
+    "sha256": "cf4e697c4fc841c0925a8297340b756e6ed65e1bf9eb47fc39dfe4b151b1b53b",
+    "bytes": 3127762,
+    "script": "scripts/quantize_yolo26n.py quantize (with 114 HSLVision + 32 indoor lab mixed calibration)"
+  },
+  "fine_tuning": {
+    "round": "Round 3 (all-7-class HSLVision + indoor lab balls, Booster K1 robots, and hard negatives)",
+    "framework": "Ultralytics 8.4.265 (PyTorch 2.14.1+cu130, Jetson Orin Nano)",
+    "export": "opset 17, imgsz 640, batch 1, dynamic=False, simplify=False, nms=None -> [1, 11, 8400]",
+    "hyperparameters": {
+      "optimizer": "AdamW",
+      "lr0": 5e-05,
+      "lrf": 0.1,
+      "cos_lr": true,
+      "epochs": 15,
+      "best_epoch": 10,
+      "batch": 6,
+      "mosaic": 0.0,
+      "amp": true,
+      "seed": 42
+    },
+    "dataset": {
+      "hslvision_train": "full whirlwind-ams/hslvision train split (all 9 shards, all 7 classes)",
+      "hslvision_val": "full whirlwind-ams/hslvision val split (all 2 shards, all 7 classes)",
+      "lab_train": 637,
+      "lab_train_breakdown": "Round 2 indoor lab balls & audited hard negatives (swivel chair bases, gantry casters, empty concrete, SAHI 2x crops) + 28 restored unlabeled robot positives + time-block-split Booster K1 live_run2 robot and ball frames",
+      "lab_val": 119,
+      "lab_val_breakdown": "Time-block held-out indoor lab + Booster K1 val split (66 ball GTs, 37 robot GTs, 53 ball-negative images)",
+      "note": "Private indoor lab images are not stored in this repository."
+    }
+  },
+  "quantization": {
+    "tool": "onnxruntime.quantization.quantize_static (onnxruntime 1.32.0)",
+    "format": "QDQ",
+    "activations": "uint8, asymmetric, per tensor",
+    "weights": "int8, symmetric, per channel",
+    "calibration_method": "MinMax",
+    "reduce_range": false,
+    "float32_tail": "detect-head output convs cv2.*.2/cv3.*.2 and everything downstream (anchor decode, concat, sigmoid); quantizing it collapses AP50 to 0",
+    "excluded_nodes": [
+      "/model.23/cv2.0/cv2.0.2/Conv",
+      "/model.23/Reshape",
+      "/model.23/cv2.1/cv2.1.2/Conv",
+      "/model.23/Reshape_1",
+      "/model.23/cv2.2/cv2.2.2/Conv",
+      "/model.23/Reshape_2",
+      "/model.23/Concat",
+      "/model.23/cv3.0/cv3.0.2/Conv",
+      "/model.23/Reshape_3",
+      "/model.23/cv3.1/cv3.1.2/Conv",
+      "/model.23/Reshape_4",
+      "/model.23/cv3.2/cv3.2.2/Conv",
+      "/model.23/Reshape_5",
+      "/model.23/Concat_1",
+      "/model.23/Shape",
+      "/model.23/Gather",
+      "/model.23/Add",
+      "/model.23/Div",
+      "/model.23/Mul",
+      "/model.23/Slice",
+      "/model.23/Mul_1",
+      "/model.23/Slice_1",
+      "/model.23/Sub",
+      "/model.23/Add_1",
+      "/model.23/Add_2",
+      "/model.23/Div_1",
+      "/model.23/Sub_1",
+      "/model.23/Concat_2",
+      "/model.23/Mul_2",
+      "/model.23/Sigmoid",
+      "/model.23/Concat_3"
+    ]
+  },
+  "calibration": {
+    "dataset": "Mixed calibration: 114 HSLVision test split images (every 8th sorted filename) + 32 curated indoor lab_train images (balls, Booster K1 robots, and hard negatives); images not stored in this repository",
+    "hslvision_total_images": 911,
+    "hslvision_calibration_images": 114,
+    "hslvision_calibration_names_sha256": "5216682e7f002e8be6334795828dc0fa637b21b77b11d0e46ec72ea546eccd32",
+    "hslvision_held_out_images": 797,
+    "hslvision_held_out_names_sha256": "9ce48edaf3398e70b6d2b7ca3be4c0498e5624fceedeb7b12a1559708354e717",
+    "indoor_lab_calibration_images": 32,
+    "total_calibration_images": 146,
+    "preprocessing": "RGB uint8, letterbox 640x640 pad 114, float32 scale, int-truncated size, NCHW / 255 (FootballDetector._detect_boxes with sahi_fallback)"
+  },
+  "benchmark": {
+    "metric": "7-class mAP50 and per-class AP50 on held-out images (IoU 0.5, min conf 0.001, NMS 0.45); precision/recall at conf 0.25",
+    "latency": "median session.run on 640x640 input, CPUExecutionProvider, intra_op_num_threads=1, graph optimizations on",
+    "onnxruntime": "1.32.0",
+    "results": {
+      "r3_fp32": {
+        "file_bytes": 9812229,
+        "hsl_held_out_7class": {
+          "images": 797,
+          "mAP50_all": 0.9406,
+          "ball_ap50": 0.922,
+          "goalpost_ap50": 0.9739,
+          "robot_ap50": 0.9677,
+          "L_intersection_ap50": 0.9236,
+          "T_intersection_ap50": 0.895,
+          "X_intersection_ap50": 0.9759,
+          "penalty_mark_ap50": 0.926
+        },
+        "lab_r3_val": {
+          "images": 119,
+          "ball_ap50": 0.9991,
+          "robot_ap50": 0.9306
+        }
+      },
+      "r3_int8_mixcal": {
+        "file_bytes": 3127762,
+        "hsl_held_out_7class": {
+          "images": 797,
+          "mAP50_all": 0.9358
+        },
+        "lab_r3_val": {
+          "images": 119,
+          "ball_ap50": 0.9979,
+          "robot_ap50": 0.7962
+        },
+        "r2_lab_val_69": {
+          "balls_detected": "40/41",
+          "neg_images_with_fp_at_0.25": 0
+        },
+        "live_run2_hardware_replay": {
+          "td_robot_det_rate": 0.978,
+          "k1_ball_det_rate": 0.828
+        },
+        "cpu_1thread": {
+          "median_ms": 33.91,
+          "p90_ms": 35.48
+        }
+      },
+      "r2_fp32_reference": {
+        "hsl_held_out_7class": {
+          "images": 797,
+          "mAP50_all": 0.9375,
+          "ball_ap50": 0.9209,
+          "goalpost_ap50": 0.9736,
+          "robot_ap50": 0.9631,
+          "L_intersection_ap50": 0.9219,
+          "T_intersection_ap50": 0.8893,
+          "X_intersection_ap50": 0.9751,
+          "penalty_mark_ap50": 0.9185
+        },
+        "lab_r3_val": {
+          "images": 119,
+          "ball_ap50": 0.9971,
+          "robot_ap50": 0.8166
+        }
+      }
+    }
+  },
+  "classes": {
+    "0": "ball",
+    "1": "goalpost",
+    "2": "robot",
+    "3": "L-Intersection",
+    "4": "T-Intersection",
+    "5": "X-Intersection",
+    "6": "penalty-mark"
+  },
+  "license_from_model_metadata": "AGPL-3.0 License (https://ultralytics.com/license)"
+}
