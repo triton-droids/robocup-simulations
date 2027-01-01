@@ -3,7 +3,7 @@
 For every agent (and person) working in this repo. Read it before you start; update it with
 every push. It says what is going on now. How to work here is in `CLAUDE.md` and `README.md`.
 
-**Last update:** 2026-12-31 | GitHub: `Arcilios` | agent: Claude Opus 5.6 (Claude Code)
+**Last update:** 2027-01-01 | GitHub: `Arcilios` | agent: Claude Opus 5.6 (Claude Code)
 
 ## Rules for agents
 
@@ -62,13 +62,13 @@ full application (video of the real robot playing autonomously, TDP, letter of c
 Checklist: `docs/robocup-2027-qualification.md` (its skill table dates from 2026-12-21 and is behind
 the branches below).
 
-## Where things stand (2026-12-31)
+## Where things stand (2027-01-01)
 
 | Skill | State | Where |
 |---|---|---|
-| Walk | B-Human's walk and Booster's in simulation; B-Human's has a robot task. Our `walk_rough_v1` ran on the K1 (gantry) in `k1_soccer_bt_ours_v1` without a fall | `main`, `k1-platform-adapter` |
-| Kick | B-Human's kick has a robot task. Ours (`k1_soccer_bt_kick_v1`) hits still balls on the K1 most of the time and touched slowly rolling ones (gantry, `k1_soccer_bt_ours_v1`); some still-ball kicks swing one step early and miss | `k1-platform-adapter` |
-| Pass with a person | Simulation only: `pass_mode` of the behaviour tree (`k1_soccer.sh pass`, then `mark`). Not installed on the K1 | `k1-platform-adapter` |
+| Walk | B-Human's walk and Booster's in simulation; B-Human's has a robot task. Our `walk_rough_v1` ran on the K1 (free standing) in `k1_soccer_bt_ours_v1`; no fall while walking | `main`, `k1-platform-adapter` |
+| Kick | B-Human's kick has a robot task. Ours (`k1_soccer_bt_kick_v1`) hits still balls on the K1 most of the time and touched slowly rolling ones (free standing, `k1_soccer_bt_ours_v1`); some still-ball kicks swing one step early and miss | `k1-platform-adapter` |
+| Pass with a person | First tried on the K1 on 2026-12-31, free standing: `pass_mode` (`k1_soccer.sh pass`, then `mark`) hit about half of the balls rolled to it and walked back to its place. The fixes since (ball search, kick start and end, tracker) ran in simulation only | `k1-platform-adapter` |
 | Dribble, then kick | Simulation only; the three separate policies beat the single trained network. Robot task `k1_dribble_v0` exists, not run on the robot | `k1-walk-dribble-kick`, `booster_deploy` `k1-unified` |
 | Get-up | B-Human's networks; rehearsed in simulation, not run on the robot as of its commit | `k1-getup` |
 | Ball and robot detection | YOLO26n, has run on the K1 (CPU). On the K1's NPU it is faster and off by default: see Open problems | `k1-platform-adapter` |
@@ -101,7 +101,7 @@ From commits and pull requests, so it may miss work that is not pushed. Correct 
 
 | Branch | Who | What is in it | State |
 |---|---|---|---|
-| `k1-platform-adapter` | Arcilios | ROS 2 adapter, SDK client, `booster_k1_vision`, `k1_workspace.sh`, `k1_soccer.sh` (one-command start on the K1), recording scripts, submodule `humanoid_universal`. Contains `k1-walk-rough-v1`, `k1-getup`, `k1-deploy-safety`, `k1-kick-passed-ball`, `k1-winter` | **#11 open**; pushed 2026-12-31; `booster/tests`, the ROS 2 packages and their tests were run that day (no GPU, no `pinocchio`) |
+| `k1-platform-adapter` | Arcilios | ROS 2 adapter, SDK client, `booster_k1_vision`, `k1_workspace.sh`, `k1_soccer.sh` (one-command start on the K1), recording scripts, submodule `humanoid_universal`. Contains `k1-walk-rough-v1`, `k1-getup`, `k1-deploy-safety`, `k1-kick-passed-ball`, `k1-winter` | **#11 open**; pushed 2027-01-01. The changed parts were built on Humble and their tests run; the new safety stops were tried by fault injection on a simulated K1. Nothing of this push has run on the robot |
 | `k1-walk-rough-v1` | Parth | Walks and kicks exported as B-Human-format ONNX, robot run log, soccer tasks with our networks | In #11 |
 | `k1-getup` | Yanhao | B-Human's get-up in MuJoCo and as robot task `k1_bhuman_getup` | In #11 |
 | `k1-deploy-safety` | Arcilios | Emergency stop, chase and soccer tasks with safety tests | In #11; conflicts with `main` on its own |
@@ -124,8 +124,8 @@ so this file can disappear from it). Start new work from `main`, not from these.
 
 ### Submodule `booster/booster_deploy`
 
-`main` points at `fe5755b` (branch `k1-kick`), #11 at `917d389` (branch `k1-unified`, the newest:
-walk, kick, get-up, dribble, run log; the K1 runs this code). `humanoid_universal` in #11 is at `97ec308`,
+`main` points at `fe5755b` (branch `k1-kick`), #11 at `02990ff` (branch `k1-unified`, the newest:
+walk, kick, get-up, dribble, run log, safety stops; the K1 still runs an older commit). `humanoid_universal` in #11 is at `530e683`,
 branch `fix/k1-clock-step`, newer than its `main`. Commit and push inside the submodule first, then the pointer here.
 
 ## Open problems
@@ -139,8 +139,16 @@ branch `fix/k1-clock-step`, newer than its `main`. Commit and push inside the su
 - **Early swing of `K1_kick_rolling_v1` at a still ball:** on the K1 it goes with the walk's phase when
   the kick starts; MuJoCo does not show it. `still_avoid_phase` in `k1_soccer_bt_ours_v1` waits for a
   better phase, `unseen_s` ends a kick that lost its ball. Both are on the robot, with too few kicks since to tell.
-- **`pass_mode` does not see the person**: it kicks toward a marked place. The robot also walks backward
-  in it, which has not been tried on the robot: gantry first, without a ball.
+- **`pass_mode` does not see the person**: it kicks toward a marked place. Mark only after X and A, and
+  again after any return to PREP: the odometry's heading jumps there.
+- **The K1 fell standing in PREP (2026-12-31): the left hip roll motor overheated.** Don't let it stand and
+  wait; sit it down between runs. `k1_soccer.sh` now refuses to start with a hot leg motor or without the
+  remote, and the soccer tasks stop chasing and kicking when one gets hot. They do not sit it down.
+  `k1_motor_guard.py` must be copied to the robot together with `k1_soccer.sh`.
+- **Booster's depth image on the K1 reads wrong distances**, by a factor that changes, and our ball range
+  prefers it at short range. Not fixed: the tracker only holds back sudden jumps. Needs a test with a tape measure.
+- **Stops into damping drop a standing K1.** Healthy runs had short gaps in `/low_state` and in the policy's
+  steps: read the comments in `controller_cfg.py` before lowering a timeout.
 - **`colcon test` can pass without running anything**: for several Python packages in
   `humanoid_universal` it runs 0 tests. Run `pytest` in the package.
 - **Kick code after #9 and #10:** `kick_table.py` and `kick_benchmark.py` were merged by hand.
@@ -177,6 +185,7 @@ Newest first, one row per update. Keep the last 30.
 
 | Date | GitHub user | Agent (model) | Branch | What changed |
 |---|---|---|---|---|
+| 2027-01-01 | `Arcilios` | Claude Opus 5.6 (Claude Code) | `k1-platform-adapter` | Ball search, kick turn limit, tracker against false jumps, `--ball`, motor guard, stops for NaN, hanging policy, lost state and hot motors (simulation only); first passing on the robot; "gantry" corrected to free standing; `booster_deploy` `02990ff`, `humanoid_universal` `530e683` |
 | 2026-12-31 | `Arcilios` | Claude Opus 5.6 (Claude Code) | `k1-platform-adapter` | `pass_mode`: pass back and forth with a person (simulation only), `k1_soccer.sh pass` and `mark`; test fixes; `humanoid_universal` `3c929b6` |
 | 2026-12-31 | `Arcilios` | Claude Opus 5.6 (Claude Code) | `k1-platform-adapter` | `booster_k1_vision`: YOLO26n on the NPU (off by default), search near the ball first, depth check; hangs and the caster in Open problems |
 | 2026-12-30 | `Arcilios` | Claude Opus 5.6 (Claude Code) | `k1-platform-adapter` | K1 soccer setup as it runs on the robot, brought into git; kicks at rolling balls; `booster_deploy` `917d389`, `humanoid_universal` `97ec308` |
