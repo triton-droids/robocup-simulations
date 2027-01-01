@@ -71,7 +71,7 @@ the branches below).
 | Pass with a person | First tried on the K1 on 2026-12-31, free standing: `pass_mode` (`k1_soccer.sh pass`, then `mark`) hit about half of the balls rolled to it and walked back to its place. The fixes since (ball search, kick start and end, tracker) ran in simulation only | `k1-platform-adapter` |
 | Dribble, then kick | Simulation only; the three separate policies beat the single trained network. Robot task `k1_dribble_v0` exists, not run on the robot | `k1-walk-dribble-kick`, `booster_deploy` `k1-unified` |
 | Get-up | B-Human's networks; rehearsed in simulation, not run on the robot as of its commit | `k1-getup` |
-| Ball and robot detection | YOLO26n, has run on the K1 (CPU). On the K1's NPU it is faster and off by default: see Open problems | `k1-platform-adapter` |
+| Ball and robot detection | YOLO26n, has run on the K1 (CPU). On the K1's NPU it is faster and off by default: see Open problems. Other robots are published on `/ball_chase/robots` and recorded; nothing acts on them, and no recording of the K1's camera shows one yet | `k1-platform-adapter` |
 | Localization, GameController client, team messages | Simulation and loopback only | `localization` |
 | 3v3 strategy | Scripted prototype; reads the simulator's true state | `rylen/sim3v3-prototype`, `rylen/isaac-3v3` |
 
@@ -101,7 +101,7 @@ From commits and pull requests, so it may miss work that is not pushed. Correct 
 
 | Branch | Who | What is in it | State |
 |---|---|---|---|
-| `k1-platform-adapter` | Arcilios | ROS 2 adapter, SDK client, `booster_k1_vision`, `k1_workspace.sh`, `k1_soccer.sh` (one-command start on the K1), recording scripts, submodule `humanoid_universal`. Contains `k1-walk-rough-v1`, `k1-getup`, `k1-deploy-safety`, `k1-kick-passed-ball`, `k1-winter` | **#11 open**; pushed 2027-01-01. The changed parts were built on Humble and their tests run; the new safety stops were tried by fault injection on a simulated K1. Nothing of this push has run on the robot |
+| `k1-platform-adapter` | Arcilios | ROS 2 adapter, SDK client, `booster_k1_vision`, `k1_workspace.sh`, `k1_soccer.sh` (one-command start on the K1), recording scripts, submodule `humanoid_universal`. Contains `k1-walk-rough-v1`, `k1-getup`, `k1-deploy-safety`, `k1-kick-passed-ball`, `k1-winter` | **#11 open**; pushed 2027-01-01. The changed parts were built on Humble and their tests run; the new safety stops were tried by fault injection on a simulated K1. The vision changes were replayed on recordings of the K1. Nothing pushed on 2027-01-01 has run on the robot |
 | `k1-walk-rough-v1` | Parth | Walks and kicks exported as B-Human-format ONNX, robot run log, soccer tasks with our networks | In #11 |
 | `k1-getup` | Yanhao | B-Human's get-up in MuJoCo and as robot task `k1_bhuman_getup` | In #11 |
 | `k1-deploy-safety` | Arcilios | Emergency stop, chase and soccer tasks with safety tests | In #11; conflicts with `main` on its own |
@@ -145,6 +145,10 @@ branch `fix/k1-clock-step`, newer than its `main`. Commit and push inside the su
   wait; sit it down between runs. `k1_soccer.sh` now refuses to start with a hot leg motor or without the
   remote, and the soccer tasks stop chasing and kicking when one gets hot. They do not sit it down.
   `k1_motor_guard.py` must be copied to the robot together with `k1_soccer.sh`.
+- **The K1's `odom` lies at the height of its trunk, not on the floor.** Take the floor from the lower foot
+  (`_floor_z` in `vision_node.py`), never z = 0.
+- **The detector also takes balls and door frames for robots.** Use only entries of `/ball_chase/robots`
+  with `plausible` true, and even those can be wrong far away.
 - **Booster's depth image on the K1 reads wrong distances**, by a factor that changes, and our ball range
   prefers it at short range. Not fixed: the tracker only holds back sudden jumps. Needs a test with a tape measure.
 - **Stops into damping drop a standing K1.** Healthy runs had short gaps in `/low_state` and in the policy's
@@ -185,6 +189,7 @@ Newest first, one row per update. Keep the last 30.
 
 | Date | GitHub user | Agent (model) | Branch | What changed |
 |---|---|---|---|---|
+| 2027-01-01 | `Arcilios` | Claude Opus 5.6 (Claude Code) | `k1-platform-adapter` | `booster_k1_vision`: robots seen are published and recorded; a lost ball is looked for on the floor, not at trunk height (replayed on recordings, not run on the robot) |
 | 2027-01-01 | `Arcilios` | Claude Opus 5.6 (Claude Code) | `k1-platform-adapter` | Ball search, kick turn limit, tracker against false jumps, `--ball`, motor guard, stops for NaN, hanging policy, lost state and hot motors (simulation only); first passing on the robot; "gantry" corrected to free standing; `booster_deploy` `02990ff`, `humanoid_universal` `530e683` |
 | 2026-12-31 | `Arcilios` | Claude Opus 5.6 (Claude Code) | `k1-platform-adapter` | `pass_mode`: pass back and forth with a person (simulation only), `k1_soccer.sh pass` and `mark`; test fixes; `humanoid_universal` `3c929b6` |
 | 2026-12-31 | `Arcilios` | Claude Opus 5.6 (Claude Code) | `k1-platform-adapter` | `booster_k1_vision`: YOLO26n on the NPU (off by default), search near the ball first, depth check; hangs and the caster in Open problems |
