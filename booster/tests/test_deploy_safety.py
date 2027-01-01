@@ -7,6 +7,7 @@ evdev, ROS 2 and booster_interface exist only on the robot, so they are stubbed 
 """
 
 import importlib
+import math
 import multiprocessing as mp
 import sys
 import threading
@@ -417,7 +418,8 @@ class DeploySafetyTest(unittest.TestCase):
             seen[0] = far
             self.assertIsNone(p._ball(), far)
         ends = dict(stick=lambda: setattr(stick, "lin_vel_x", 0.1), y=lambda: presses.append(1),
-                    left=lambda: seen.__setitem__(0, (1.5, 0.0, 0.05, 0.0)),
+                    left=lambda: (seen.__setitem__(0, (1.5, 0.0, 0.05, 0.0)), p._ball(),
+                                  setattr(p, "time", 0.25)),  # a second detection of it out there
                     lost=lambda: (seen.__setitem__(0, None), setattr(p, "time", p.cfg.lost_s + 0.1)),
                     time=lambda: setattr(p, "time", p.cfg.kick_s))
         for why, end in ends.items():
@@ -429,6 +431,40 @@ class DeploySafetyTest(unittest.TestCase):
             stick.lin_vel_x, seen[0] = 0.0, (0.6, 0.0, 0.05, 0.1)
             self.assertIsNone(p._ball(), why)  # one Y, one kick
             self.assertEqual(p.kicks, 1)
+
+        # One detection out there does not end it, however long it is carried on; nor one that is taken back.
+        fresh()
+        self.assertIsNotNone(p._ball())
+        for t, far, unseen in ((0.02, 1.3, 0.3), (0.10, 1.4, 0.38), (0.25, 1.5, 0.53), (0.26, 0.7, 0.3),
+                               (0.50, 1.4, 0.3), (0.60, 1.4, 0.4)):
+            p.time, seen[0] = t, (far, 0.0, 0.05, unseen)
+            self.assertIsNotNone(p._ball(), t)
+        p.time, seen[0] = 0.74, (1.4, 0.0, 0.05, 0.3)
+        self.assertIsNone(p._ball())
+        p.time, p.chasing = 0.0, False
+
+        # No kick at a ball under the robot; a kick ends once it turns on past its start and its direction.
+        p.cfg.trigger_min_distance = 0.15
+        fresh()
+        seen[0] = (0.06, 0.0, 0.05, 0.1)
+        self.assertIsNone(p._ball())
+        p.cfg.max_turn, p.cfg.max_turn_unseen = math.radians(45), math.radians(25)
+
+        def facing(deg):
+            p.robot.data.root_quat_w = [math.cos(math.radians(deg) / 2), 0.0, 0.0, math.sin(math.radians(deg) / 2)]
+
+        for aim, unseen, ok, over in ((0, 0.1, (40, -40), (50, -50)), (0, 0.7, (20, -20), (30, -30)),
+                                      (18, 0.1, (60, -40), (66, -50))):
+            for deg, runs in [(d, True) for d in ok] + [(d, False) for d in over]:
+                facing(0)
+                fresh()
+                seen[0] = (0.6 * math.cos(math.radians(aim)), 0.6 * math.sin(math.radians(aim)), 0.05, 0.1)
+                self.assertIsNotNone(p._ball())
+                facing(deg)
+                seen[0] = (0.6, 0.0, 0.05, unseen)
+                self.assertEqual(p._ball() is not None, runs, (aim, unseen, deg))
+        facing(0)
+        p.cfg.max_turn = p.cfg.max_turn_unseen = p.cfg.trigger_min_distance = 0.0
 
         # The stack's stop ends a kick at once, and none starts under it.
         stop = [("", False)]
@@ -470,6 +506,11 @@ class DeploySafetyTest(unittest.TestCase):
         stop[0] = ("emergency stop", True)
         self.assertIsNone(p._ball())
         self.assertFalse(p.chasing)
+
+    def test_our_kick_does_not_start_on_a_ball_that_would_end_it(self):
+        importlib.import_module("tasks.bhuman.robots.k1")
+        policy = importlib.import_module("booster_deploy.utils.registry").get_task("k1_soccer_bt_ours_v1").policy
+        self.assertLess(policy.trigger_unseen_s, policy.unseen_s)
 
     def test_soccer_tasks_obey_the_emergency_stop(self):
         importlib.import_module("tasks.bhuman.robots.k1")
