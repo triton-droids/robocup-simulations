@@ -72,6 +72,7 @@ class DeploySafetyTest(unittest.TestCase):
         p._estop = mp.Value("i", -1, lock=False)
         p._safety_time = mp.Value("d", 0.0, lock=False)
         p._stack_kick_time = mp.Value("d", 0.0, lock=False)
+        p._init_watch()
         p.metrics = {"policy_step": mock.Mock()}
         p.is_running = True
         p.cfg = NS(robot=NS(prepare_mode="standing"), vel_command=None,
@@ -141,6 +142,91 @@ class DeploySafetyTest(unittest.TestCase):
         self.assertEqual(len(c.sent), 3)
         self.assertTrue(portal.exit_event.is_set())
         self.assertFalse(portal.safety_abort_event.is_set())
+
+    def test_a_hanging_policy_ends_in_damping(self):
+        # Alive, but no command for too long. 0.5 s has happened in good runs; 0: no policy runs yet.
+        for age, mode in ((5.0, "damping"), (0.5, "walking"), (None, "walking")):
+            portal = self.portal()
+            portal.inference_process = NS(is_alive=lambda: True)
+            portal._step_time.value = 0.0 if age is None else time.monotonic() - age
+            threading.Timer(0.3, portal.exit_event.set).start()  # a normal end, if nothing else ends it
+            portal.run()
+            portal._change_robot_mode.assert_called_once_with(mode)
+        portal = self.portal()
+        self.controller(portal).run()
+        self.assertEqual(portal._step_time.value, 0.0)  # the next policy has time to load
+        self.assertGreater(portal._step_gap.value, 0.0)
+
+    def test_a_command_that_is_not_finite_is_not_sent(self):
+        C = self.ctl.BoosterRobotController
+        for where in ("target", "kp", "kd", None):
+            portal = self.portal()
+            portal.motor_cmd = [NS(q=0.0, kp=0.0, kd=0.0) for _ in range(3)]
+            portal.low_cmd_publisher, portal.low_cmd = mock.Mock(), None
+            c = C.__new__(C)
+            c.portal, c.is_running = portal, True
+            v = {k: torch.zeros(3) for k in ("target", "kp", "kd")}
+            if where:
+                v[where][1] = float("nan") if where != "kd" else float("inf")
+            c.robot = NS(num_joints=3, joint_stiffness=v["kp"], joint_damping=v["kd"])
+            c.ctrl_step(v["target"])
+            self.assertEqual(portal.low_cmd_publisher.publish.called, where is None, where)
+            self.assertEqual(portal.safety_abort_event.is_set(), where is not None, where)
+            self.assertEqual(c.is_running, where is None, where)
+
+    def low_state(self, rpy=(0.0, 0.0, 0.0), q=0.0, temps=None, error=None):
+        motors = [NS(q=q, dq=0.0, tau_est=0.0, temperature=(temps or {}).get(j, 48 if j < 2 else 40),
+                     reserve=[int(j == error)]) for j in range(22)]
+        return NS(imu_state=NS(rpy=rpy, gyro=(0.0, 0.0, 0.0)), motor_state_serial=motors, motor_state_parallel=motors)
+
+    def receiving(self, **kw):
+        portal = self.portal(**kw)
+        portal.robot = NS(num_joints=22)
+        portal._init_synced_buffer()
+        portal.metrics["low_state_handler"] = mock.Mock()
+        portal.low_state_received_event = threading.Event()
+        for get in ("get_vx_cmd", "get_vy_cmd", "get_vyaw_cmd"):
+            getattr(portal.remoteControlService, get).return_value = 0.0
+        return portal
+
+    def test_low_state_that_is_not_finite_counts_as_lost(self):
+        portal = self.receiving(age=0.5)
+        for bad in (dict(rpy=(float("nan"), 0.0, 0.0)), dict(q=float("inf"))):
+            portal._low_state_handler(self.low_state(**bad))
+            self.assertGreater(portal.low_state_age(), 0.4)
+            self.assertFalse(portal.safety_abort_event.is_set())  # one alone does not drop her
+        portal._low_state_handler(self.low_state(rpy=(0.1, 0.0, 0.0)))
+        self.assertLess(portal.low_state_age(), 0.1)
+        self.assertAlmostEqual(float(portal.synced_state.read()[0]["root_rpy_w"][0]), 0.1, places=5)
+
+    def test_a_hot_motor_or_old_state_stops_the_stack_but_not_the_robot(self):
+        portal = self.receiving()
+        b = portal.cfg.booster
+        b.estop_topic, b.motor_hot_c = "/safety/estop", 50.0
+        portal._estop.value = 0
+        c = self.controller(portal)
+
+        def after(**kw):
+            portal._motor_check_at = 0.0
+            portal._low_state_handler(self.low_state(**kw))
+            why, estop = c.stack_stop()
+            self.assertFalse(estop)
+            self.assertFalse(portal.safety_abort_event.is_set() or portal.exit_event.is_set())
+            return why
+
+        self.assertEqual(after(temps={0: 60}), "")  # the head is always warm
+        self.assertEqual(after(temps={11: 50}), "")  # one reading may be wrong
+        self.assertIn("motor 11 is too hot (51 C)", after(temps={11: 51}))
+        self.assertIn("motor 11", after(temps={11: 47}))  # until it has cooled down
+        self.assertEqual(after(temps={11: 44}), "")
+        self.assertEqual(after(error=3), "")
+        self.assertIn("motor 3", after(error=3))
+        self.assertEqual(after(), "")
+        b.motor_hot_c = None
+        after(temps={11: 90})
+        self.assertEqual(after(temps={11: 90}), "")
+        portal._low_state_time.value -= b.low_state_pause_s + 0.1
+        self.assertIn("no /low_state", c.stack_stop()[0])
 
     def test_exit_mode_only_after_a_normal_end(self):
         for how, mode in (("normal", "walking"), ("fall", "damping"), ("died", "damping")):
