@@ -96,6 +96,59 @@ def test_tracker_coasts_through_a_short_occlusion_in_odom():
     assert tr.peek(t).status == LOST
 
 
+def k1_track(points, dt=0.24):
+    """The K1's detections (4 Hz); returns the tracker's output 0.37 s after each, when it is used."""
+    tr = BallTracker(wm.tracker_config(confirm_window=2.0, tentative_timeout=1.5))
+    outs = []
+    for i, p in enumerate(points):
+        tr.step(i * dt, [wm.measurement(np.asarray(p, float), 2.0, 0.9, 0.03, 0.01)])
+        outs.append(tr.peek(i * dt + 0.37))
+    return outs
+
+
+@pytest.mark.parametrize('off', [0.5, 0.8, 1.2, 2.5])
+def test_one_wrong_detection_gives_no_speed(off):
+    """K1, 2026-12-31: -4.3 and then +3.6 m/s for a slow ball, and a kick at a speed that was not there."""
+    points = [[2.0, 0.0]] * 6 + [[2.0 - off, 0.0]] + [[2.0, 0.0]] * 4
+    for o in k1_track(points)[1:]:
+        assert o.status in (TRACKING, COASTING)
+        assert np.hypot(*o.x[2:]) < 0.1
+        assert o.x[:2] == pytest.approx([2.0, 0.0], abs=0.05)
+
+
+def test_a_slightly_wrong_detection_gives_a_short_low_speed():
+    """0.3 m off is within the noise allowed for: the behavior tree's second detection is for these."""
+    speeds = [np.hypot(*o.x[2:]) for o in k1_track([[2.0, 0.0]] * 6 + [[1.7, 0.0]] + [[2.0, 0.0]] * 4)[1:]]
+    assert max(speeds) < 0.45
+    assert sum(v > 0.35 for v in speeds) <= 1
+
+
+def test_detections_jumping_between_two_things_give_no_speed():
+    points = [[2.0, 0.0]] * 4 + [[0.8, 0.0], [2.0, 0.0]] * 5
+    assert max(np.hypot(*o.x[2:]) for o in k1_track(points)[1:]) < 0.1
+    # Also when nothing is tracked yet: a start on two things a ball cannot join is no track.
+    assert all(o.status == TENTATIVE for o in k1_track([[2.0, 0.0], [0.8, 0.0]] * 4))
+
+
+def test_a_ball_carried_elsewhere_is_taken_over_without_a_speed():
+    outs = k1_track([[2.0, 0.0]] * 6 + [[1.0, 0.8]] * 5)
+    assert outs[6].x[:2] == pytest.approx([2.0, 0.0], abs=0.05)  # one detection: not yet
+    for o in outs[7:]:
+        assert o.x[:2] == pytest.approx([1.0, 0.8], abs=0.05)
+        assert np.hypot(*o.x[2:]) < 0.1
+
+
+@pytest.mark.parametrize('speed', [1.5, 2.5, 3.4])
+def test_a_kicked_ball_is_followed_from_the_second_detection(speed):
+    c = 0.4
+    flight = np.arange(1, 7) * 0.24
+    points = [[1.0, 0.0]] * 6 + [[1.0 + speed * (1 - math.exp(-c * t)) / c, 0.0] for t in flight]
+    outs = k1_track(points)
+    for t, o in list(zip(flight, outs[6:]))[1:]:
+        assert o.status in (TRACKING, COASTING)
+        assert o.x[2] == pytest.approx(speed * math.exp(-c * (t + 0.37)), rel=0.25)
+
+
 def test_tracker_velocity_gives_a_lead_point_ahead_of_a_rolling_ball():
     c, v0 = 0.6, np.array([0.0, 0.5])
     tr = BallTracker(wm.tracker_config(friction=c))
