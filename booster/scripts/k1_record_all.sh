@@ -229,7 +229,7 @@ fi
 # lite: /low_state (500 Hz) already holds the joints and the IMU, so the other 500 Hz topics
 # (/joint_states, /imu/data, /odom, /odometer_state, /robot_state) are left out.
 LITE_TOPICS=(/low_state /joint_ctrl /remote_controller_state /tf /tf_static /booster_video_stream
-  /ball_chase/status /ball_chase/cmd_vel /ball_chase/head_target /platform/high_level_action
+  /ball_chase/status /ball_chase/robots /ball_chase/cmd_vel /ball_chase/head_target /platform/high_level_action
   /platform/gaze_target /platform/status /safety/estop /safety/status /task_bt/state)
 if [[ "$MODE" == "lite" ]]; then
   for i in "${!CMD[@]}"; do [[ "${CMD[$i]}" == "--all" ]] && unset "CMD[$i]"; done

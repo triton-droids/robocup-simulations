@@ -278,6 +278,11 @@ class FootballDetector:
         self.input_hw=tuple(shape[2:])
         names=ast.literal_eval(self.session.get_modelmeta().custom_metadata_map['names'])
         if names.get(0)!='ball':raise ValueError('Model class 0 is not ball')
+        self._robot_class=next((i for i, n in names.items() if n == 'robot'), None)
+        self._raw=None   # output and letterbox of the last inference
+        # Robots in the last image as (score, u, v, width, height), best first. None: the whole image
+        # was not searched, or the model has no such class.
+        self.last_robots=None
         self.input_name=model_input.name
         self.device=device
         self.engine_path=None
@@ -405,6 +410,7 @@ class FootballDetector:
         else:
             tensor = np.ascontiguousarray(image.transpose(2, 0, 1)[None], dtype=np.float32) / 255
             prediction = session.run(None, {session.get_inputs()[0].name: tensor})[0][0].T
+        self._raw = prediction, scale, left, top
         scores = prediction[:, 4:]
         keep = (scores.argmax(axis=1) == 0) & (scores[:, 0] >= threshold)
         rows = prediction[keep]
@@ -436,6 +442,27 @@ class FootballDetector:
             x, y, bw, bh = boxes[int(idx)]
             out.append((float(conf[int(idx)]), x + bw / 2.0, y + bh / 2.0, bw, bh))
         return out
+
+    def _detect_full(self, rgb):
+        """Balls in the whole image; the robots the same inference found go to last_robots."""
+        self._raw = None
+        balls = self._detect_boxes(rgb)
+        if self._raw is not None and self._robot_class is not None:
+            self.last_robots = self._robots(*self._raw, *rgb.shape[:2])
+        return balls
+
+    def _robots(self, prediction, scale, left, top, h, w):
+        scores = prediction[:, 4:]
+        keep = (scores.argmax(axis=1) == self._robot_class) & (scores[:, self._robot_class] >= self.confidence)
+        if not keep.any():
+            return []
+        xywh = prediction[keep, :4].astype(float)
+        centre, half = (xywh[:, :2] - [left, top]) / scale, xywh[:, 2:] / scale / 2
+        lo, hi = np.clip(centre - half, 0, [w, h]), np.clip(centre + half, 0, [w, h])
+        conf = scores[keep, self._robot_class].astype(float)
+        order = cv2.dnn.NMSBoxes(np.hstack((lo, hi - lo)).tolist(), conf.tolist(), self.confidence, .45)
+        return [(conf[i], *((lo[i] + hi[i]) / 2).tolist(), *(hi[i] - lo[i]).tolist())
+                for i in np.asarray(order, int).reshape(-1)]
 
     def _crop_boxes(self, rgb, roi, threshold):
         """Return ball boxes in the original camera frame for both ROI and SAHI."""
@@ -478,7 +505,7 @@ class FootballDetector:
         # Now and then the whole image too, or a wrong ball in the crop would be followed for good.
         self._full_at = now
         self.last_search = 'full'
-        full = [DetectionBox('0', *box) for box in self._detect_boxes(rgb)]
+        full = [DetectionBox('0', *box) for box in self._detect_full(rgb)]
         yield from sorted(merge_detections_nms(full, crop), key=lambda d: -d.score)
         tiles = list(sahi_tiles(w, h))
         if tiles:
@@ -501,7 +528,7 @@ class FootballDetector:
         if not near:
             self._full_at = self._clock()
         self.last_search = 'near' if near else 'full'
-        primary = [DetectionBox('0', *box) for box in (near or self._detect_boxes(rgb))]
+        primary = [DetectionBox('0', *box) for box in (near or self._detect_full(rgb))]
         zoom = roi_zoom_enable and w >= 160 and h >= 120
         if not self.sahi_fallback:
             # Preserve the original optional dual-pass VIO search.
@@ -535,6 +562,7 @@ class FootballDetector:
         self.last_depth_source = 'stereo'
         self.last_depth_is_center = False
         self.last_depth_sigma_m = None
+        self.last_robots = None
         h, w = rgb.shape[:2]
         active_mono = mono_size_cfg if mono_size_cfg is not None else self._mono_cfg
         if depth_cal is None and (depth_m is None or depth_m.shape != (h, w)) and not (active_mono is not None and active_mono.enabled):

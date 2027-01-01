@@ -34,6 +34,7 @@ camera images. Use a robot or a recorded stream.
 | Optional depth and intrinsics | `/boostercamera/head/depth` and `/boostercamera/head/depth/camera_info` |
 | Pixel center and optical 3D point | `/vision/target_center` and `/vision/ball_3d_position` |
 | Tracked target and status | `/ball_chase/head_target` and `/ball_chase/status` |
+| Robots seen (JSON; recorded, nothing acts on them) | `/ball_chase/robots` |
 
 Check that the RGB and depth headers use the same optical frame and that their
 pixels line up on a known object. The node skips optional aligned depth when

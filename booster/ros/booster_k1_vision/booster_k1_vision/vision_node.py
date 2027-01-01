@@ -110,6 +110,11 @@ class BallChaseVision(Node):
     # Test hook: treat frames as "no ball" for the given seconds (emulates an occlusion).
     BLIND_TOPIC = "/ball_chase/debug/blind"
     STATUS_TOPIC = "/ball_chase/status"
+    ROBOTS_TOPIC = "/ball_chase/robots"
+    ROBOT_MAX_RANGE_M = 12.0  # beyond it a small error of the camera's tilt is metres on the floor
+    ROBOT_HEIGHT_M = (0.6, 1.6)  # the K1 is 0.95 m tall; the range also covers errors of the distance
+    FOOT_FRAMES = ("left_ankle_roll_link", "right_ankle_roll_link")
+    SOLE_BELOW_FOOT_M = 0.05  # K1_22dof.xml
 
     def __init__(self) -> None:
         super().__init__("ball_chase_vision")
@@ -412,6 +417,8 @@ class BallChaseVision(Node):
                 QoSProfile(depth=2, reliability=ReliabilityPolicy.BEST_EFFORT))
         self._status_publisher = self.create_publisher(
             String, self.STATUS_TOPIC, command_qos)
+        # Robots seen, to record and to look at. Nothing acts on them.
+        self._robots_publisher = self.create_publisher(String, self.ROBOTS_TOPIC, command_qos)
         if self.kick_enabled:
             self._kick_publisher = self.create_publisher(String, '/walk/kick', 2)
             self.create_subscription(String, '/walk/status', self._on_walk_status, 2)
@@ -621,6 +628,7 @@ class BallChaseVision(Node):
         receipt_ros_stamp = self._current_receipt_ros_stamp
         self._watch_clock()
         metrics = FrameMetrics()
+        robots = None
         try:
             metrics.camera_frame_id = color_msg.header.frame_id
             if depth_msg is not None:
@@ -664,6 +672,7 @@ class BallChaseVision(Node):
                     u, v, x, y, z = self._detect(rgb, depth_m, k, color_msg, depth_cal, stamp_msg)
                 finally:
                     metrics.inference_ms = (self._clock_s() - started) * 1000.0
+                    robots = getattr(self._detector, 'last_robots', None)
             except _FrameRejected as miss:
                 if self.world_model and miss.perception_ok:
                     self._world_miss(stamp_sec, frame_id, stamp_msg, k)
@@ -691,6 +700,73 @@ class BallChaseVision(Node):
             self._reject(exc.reason, exc.perception_ok, metrics)
         except Exception as exc:  # Defensive: a malformed frame must never drive.
             self._reject(f"unexpected_frame_error:{type(exc).__name__}", False, metrics)
+        finally:
+            if robots is not None:  # after the ball, which must not wait for them
+                try:
+                    self._publish_robots(robots, stamp_msg, frame_id, k, color_msg)
+                except Exception as exc:
+                    self.get_logger().warning(f"robots not published: {type(exc).__name__}: {exc}",
+                                              throttle_duration_sec=5.0)
+
+    def _publish_robots(self, robots, stamp, frame_id: str, k: np.ndarray, color_msg: Image) -> None:
+        """Every robot in the image and, where its feet are in it, its place: the ray through the middle of the
+        box's lower edge, cut with the floor under our own feet. No depth: the K1's is wrong. The model also takes
+        balls and door frames for robots; "plausible" says that the box is as tall as a robot at its place."""
+        camera = base = None
+        if robots:
+            try:
+                camera = self._transform_now(frame_id, stamp)
+                base = self._transform_now(self.base_frame, stamp)
+                # Not z = 0: the K1's odom lies at the height of its trunk.
+                floor_z = min(self._transform_now(f, stamp)[1][2] for f in self.FOOT_FRAMES) - self.SOLE_BELOW_FOOT_M
+            except Exception as exc:
+                camera = None
+                self.get_logger().warning(f"robots without a place: {exc}", throttle_duration_sec=5.0)
+        out = []
+        for score, u, v, bw, bh in robots:
+            whole = (min(u - bw / 2, v - bh / 2) > 4 and u + bw / 2 < color_msg.width - 4
+                     and v + bh / 2 < color_msg.height - 4)
+            place = None
+            if camera is not None and v + bh / 2 < color_msg.height - 4:
+                place = core.standing_on_floor(
+                    u, v - bh / 2, v + bh / 2, k, *camera, floor_z, self.ROBOT_MAX_RANGE_M)
+            robot = None
+            if place is not None:
+                yaw = math.atan2(base[0][1, 0], base[0][0, 0])
+                dx, dy = place[0] - base[1][:2]
+                robot = [round(float(math.cos(yaw) * dx + math.sin(yaw) * dy), 3),
+                         round(float(math.cos(yaw) * dy - math.sin(yaw) * dx), 3)]
+            out.append({
+                "confidence": round(score, 3),
+                "box": [round(x, 1) for x in (u - bw / 2, v - bh / 2, bw, bh)],
+                "whole": whole,
+                "position_robot": robot,
+                "position": None if place is None else [round(float(x), 3) for x in place[0]],
+                "height_m": None if place is None else round(place[1], 2),
+                "plausible": bool(whole and place is not None
+                                  and self.ROBOT_HEIGHT_M[0] <= place[1] <= self.ROBOT_HEIGHT_M[1]),
+            })
+        self._robots_publisher.publish(String(data=json.dumps({
+            "stamp": self._stamp_ns(stamp) * 1e-9, "camera_frame": frame_id, "frame_id": self.odom_frame,
+            "image": [color_msg.width, color_msg.height], "robots": out})))
+        seen = [r for r in out if r["plausible"]]
+        if seen:
+            self.get_logger().info("robots: " + "; ".join(
+                "%.2f m ahead, %.2f m left (%.2f)" % (*r["position_robot"], r["confidence"]) for r in seen),
+                throttle_duration_sec=1.0)
+
+    def _transform_now(self, source: str, stamp) -> Tuple[np.ndarray, np.ndarray]:
+        """odom <- source without waiting: when the image was taken or, if that is late, the latest one
+        no more than odom_tf_max_lag_s older."""
+        try:
+            t = self._tf_buffer.lookup_transform(self.odom_frame, source, Time.from_msg(stamp))
+        except Exception:
+            t = self._tf_buffer.lookup_transform(self.odom_frame, source, Time())
+            lag_s = (self._stamp_ns(stamp) - self._stamp_ns(t.header.stamp)) * 1e-9
+            if not 0.0 <= lag_s <= self._odom_tf_max_lag_s:
+                raise
+        p, q = t.transform.translation, t.transform.rotation
+        return self._quaternion_matrix(q.x, q.y, q.z, q.w), np.array([p.x, p.y, p.z])
 
     def _reject(self, reason: str, perception_ok: bool, metrics: FrameMetrics) -> None:
         """Commit a miss atomically. Only the world model can coast through a miss."""

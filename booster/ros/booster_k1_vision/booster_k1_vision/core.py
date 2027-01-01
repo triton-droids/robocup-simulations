@@ -325,3 +325,20 @@ def chase_command(
     if yaw_rate == 0.0:
         yaw_rate = 0.0
     return (float(forward), float(yaw_rate))
+
+
+def standing_on_floor(u, v_top, v_bottom, k, rotation, position, floor_z, max_range_m):
+    """((x, y), height) of something upright whose lower end is at pixel (u, v_bottom), on the floor z = floor_z
+    of the frame that rotation and position (from the camera's optical frame) lead to. None at or above the
+    horizon or too far away."""
+    def ray(v):
+        return rotation @ np.array([(u - k[0, 2]) / k[0, 0], (v - k[1, 2]) / k[1, 1], 1.0])
+    down, above = ray(v_bottom), position[2] - floor_z
+    if not np.isfinite(down).all() or down[2] >= 0.0 or not above > 0.0:
+        return None
+    step = down[:2] * (-above / down[2])
+    distance = float(np.hypot(*step))
+    if distance > max_range_m:
+        return None
+    up = ray(v_top)
+    return position[:2] + step, float(above + up[2] * distance / max(np.hypot(up[0], up[1]), 1e-6))
