@@ -217,6 +217,7 @@ class BallChaseVision(Node):
         self.world_model = bool(self.get_parameter('world_model').value)
         self.odom_frame = str(self.get_parameter('odom_frame').value).strip()
         self.ball_radius = float(self.get_parameter('ball_radius').value)
+        self._last_floor_z = 0.0
         self._sigma0 = float(self.get_parameter('measurement_sigma_m').value)
         self._sigma_per_m = float(self.get_parameter('measurement_sigma_per_m').value)
         self._sigma_per_m2 = float(self.get_parameter('measurement_sigma_per_m2').value)
@@ -717,8 +718,7 @@ class BallChaseVision(Node):
             try:
                 camera = self._transform_now(frame_id, stamp)
                 base = self._transform_now(self.base_frame, stamp)
-                # Not z = 0: the K1's odom lies at the height of its trunk.
-                floor_z = min(self._transform_now(f, stamp)[1][2] for f in self.FOOT_FRAMES) - self.SOLE_BELOW_FOOT_M
+                floor_z = self._floor_z(stamp)
             except Exception as exc:
                 camera = None
                 self.get_logger().warning(f"robots without a place: {exc}", throttle_duration_sec=5.0)
@@ -754,6 +754,18 @@ class BallChaseVision(Node):
             self.get_logger().info("robots: " + "; ".join(
                 "%.2f m ahead, %.2f m left (%.2f)" % (*r["position_robot"], r["confidence"]) for r in seen),
                 throttle_duration_sec=1.0)
+
+    def _floor_z(self, stamp) -> float:
+        """The floor in odom, from the lower foot. Not 0: the K1's odom lies at the height of its trunk."""
+        return float(min(self._transform_now(f, stamp)[1][2] for f in self.FOOT_FRAMES) - self.SOLE_BELOW_FOOT_M)
+
+    def _ball_z(self, stamp) -> float:
+        """The centre of a ball on the floor, in odom. Without the feet in /tf the last floor known, at first z = 0."""
+        try:
+            self._last_floor_z = self._floor_z(stamp)
+        except Exception:
+            pass
+        return self._last_floor_z + self.ball_radius
 
     def _transform_now(self, source: str, stamp) -> Tuple[np.ndarray, np.ndarray]:
         """odom <- source without waiting: when the image was taken or, if that is late, the latest one
@@ -876,7 +888,7 @@ class BallChaseVision(Node):
         except _FrameRejected:
             return
         xy = last_xy if last_xy is not None else out.x[:2]
-        ball = rotation @ np.array([xy[0], xy[1], self.ball_radius]) + position
+        ball = rotation @ np.array([xy[0], xy[1], self._ball_z(stamp)]) + position
         u, v = world_model.look_pixel(ball, k)
         self._publish_head_target(stamp, frame_id, u, v)
         self._publish_roi_hint(stamp, frame_id, u, v)
@@ -1207,7 +1219,7 @@ class BallChaseVision(Node):
         except _FrameRejected:
             # An unavailable prior must not block the four-tile image search.
             return None
-        ball = rotation @ np.array([track.x[0], track.x[1], self.ball_radius]) + translation
+        ball = rotation @ np.array([track.x[0], track.x[1], self._ball_z(stamp)]) + translation
         if not np.isfinite(ball).all() or ball[2] <= 0.05:
             return None
         return world_model.look_pixel(ball, k)

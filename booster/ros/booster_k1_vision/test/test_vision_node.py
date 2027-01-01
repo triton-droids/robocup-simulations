@@ -335,6 +335,36 @@ def test_world_miss_leads_head_target_along_ball_velocity(wm_node):
     assert u_with_lead < u_zero_lead - 5.0
 
 
+def test_a_lost_ball_is_looked_for_on_the_floor_not_at_the_height_of_the_trunk(wm_node):
+    """odom lies at the trunk's height on the K1, half a metre above the floor under its feet."""
+    n = wm_node
+    n._head_publisher = Mock()
+    for _ in range(2):
+        n._process_frame(*frame(n))
+    n._tracker.kf.x[2:] = [0.0, 0.0]
+    n._head_lead_s = 0.0
+    color, depth, info = frame(n)
+    k = np.array(info.k).reshape(3, 3)
+    ahead = float(n._tracker.kf.x[0]) - 0.3      # from the camera, which is at the trunk
+    row = lambda floor: 59.5 + 100.0 * -(floor + n.ball_radius) / ahead
+
+    def looked_at():
+        color, depth, info = frame(n)
+        n._process_frame(blank(color), depth, info)
+        return (n._head_publisher.publish.call_args.args[0].point.y,
+                n._predicted_roi(color.header.frame_id, color.header.stamp, k)[1])
+
+    assert looked_at() == pytest.approx((row(0.0),) * 2, abs=1.0)   # no feet in /tf: as before
+    for foot, z in (('left', -.40), ('right', -.51)):               # the left one is in the air
+        t = TransformStamped()
+        t.header.frame_id, t.child_frame_id = 'base_link', f'{foot}_ankle_roll_link'
+        t.transform.translation.z, t.transform.rotation.w = z, 1.0
+        n._tf_buffer.set_transform_static(t, 'test')
+    assert looked_at() == pytest.approx((row(-.56),) * 2, abs=1.0)
+    n.FOOT_FRAMES = ('gone',)                                       # late for a moment: the last floor stays
+    assert looked_at() == pytest.approx((row(-.56),) * 2, abs=1.0)
+
+
 def test_optional_depth_rgb_only_monocular_fallback():
     rclpy.init(args=[
         '--ros-args', '-p', 'detector:=orange_test',
