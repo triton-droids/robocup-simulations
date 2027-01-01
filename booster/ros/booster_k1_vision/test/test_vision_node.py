@@ -227,7 +227,10 @@ def test_ball_is_found_again_after_the_system_clock_is_set(wm_node, step_s):
     frame(n)
     for _ in range(5):  # The camera has not followed yet.
         time.sleep(1/6)
-        n._process_frame(*camera_frame(step_s))
+        image = camera_frame(step_s)
+        time.sleep(0.02)
+        frame(n)  # TF goes on at 50 Hz; the corrected stamp is off by up to 2 ms, often to the later side.
+        n._process_frame(*image)
         assert n._valid, n._reason
     assert n._tracker.status == 1
     n._control_tick()

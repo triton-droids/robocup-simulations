@@ -4,7 +4,10 @@
 #   ~/triton/k1_soccer.sh                 start: recording, ROS 2 stack (YOLO26n), deploy.py; then attach
 #   ~/triton/k1_soccer.sh stop            stop in reverse order. Upright: PREP (stands); lying or falling: DAMP (limp)
 #   ~/triton/k1_soccer.sh attach          back to the session after a lost connection
-#   options for start: --note "gantry, new battery"   --no-record
+#   ~/triton/k1_soccer.sh pass            start, to pass back and forth with a person instead of chasing the ball
+#   ~/triton/k1_soccer.sh mark            passing: play from where she stands now, with the person 3 m straight ahead.
+#                                         After A, before Y, and again whenever she was moved; unmarked she stays put
+#   options for start and pass: --note "gantry, new battery"   --no-record
 #
 # The robot does not move before X (Custom mode), A (our walk) and Y (chase and kick) on the remote.
 # deploy.py is started only once the camera sends images, YOLO26n is loaded and no emergency stop is on.
@@ -43,11 +46,12 @@ attach() {
 }
 
 start() {
-  local note="ours_v1, yolo26n" record=true
+  local note="ours_v1, yolo26n" record=true pass=false
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --note) [[ $# -ge 2 ]] || die "--note needs a text"; note="$2"; shift 2 ;;
       --no-record) record=false; shift ;;
+      --pass) pass=true; note="passing, $note"; shift ;;
       *) die "unknown option: $1" ;;
     esac
   done
@@ -67,7 +71,7 @@ start() {
   if [[ "$record" == true ]]; then
     window record "~/triton/k1_record_all.sh --mode lite --note $q"
   fi
-  window stack "source ~/triton/ros_env.sh && source ~/triton/ros_ws/k1_vision_ws/install/setup.bash && cd ~/triton/ros_ws/embedded && ros2 launch launch/run.launch.py profile:=booster_k1_rl_soccer 2>&1 | tee -i $(printf %q "$log")"
+  window stack "source ~/triton/ros_env.sh && source ~/triton/ros_ws/k1_vision_ws/install/setup.bash && cd ~/triton/ros_ws/embedded && ros2 launch launch/run.launch.py profile:=booster_k1_rl_soccer pass_mode:=$pass 2>&1 | tee -i $(printf %q "$log")"
 
   say "waiting for the stack (log: $log) ..."
   local ready=false
@@ -84,7 +88,14 @@ start() {
   window policy "source ~/triton/ros_env.sh && source ~/triton/env.sh && python scripts/deploy.py --task $TASK --max-speed 0.2 --max-yaw 0.3 --exit-mode auto --note $q"
   tmux select-window -t "=$SESSION:policy"
   say "ready: camera ok, $MODEL loaded, no emergency stop. Remote: X, then A, then Y."
+  [[ "$pass" == false ]] || say "passing: after A, face the person and run '$0 mark' (in another terminal), then Y"
   attach
+}
+
+mark() {
+  ros_env
+  timeout 15 ros2 service call /task_bt/mark_pass_spot std_srvs/srv/Trigger | grep -a "success=True" \
+    || die "not marked: is it running with '$0 pass'? She stays where she is"
 }
 
 # end_window NAME PATTERN SECONDS: Ctrl-C in the window, then wait until its program is gone.
@@ -114,7 +125,9 @@ cmd=start
 if [[ $# -gt 0 && "$1" != --* ]]; then cmd="$1"; shift; fi
 case "$cmd" in
   start) start "$@" ;;
+  pass) start --pass "$@" ;;
+  mark) mark ;;
   stop) stop ;;
   attach) attach ;;
-  *) die "usage: $0 [start [--note TEXT] [--no-record] | stop | attach]" ;;
+  *) die "usage: $0 [start|pass [--note TEXT] [--no-record] | mark | stop | attach]" ;;
 esac

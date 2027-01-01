@@ -241,7 +241,8 @@ class DeploySimTest(unittest.TestCase):
                         self.assertGreater(float(ctrl.mj_data.qvel[0]), 0.05)  # it walks
                     self.assertFalse(deploy_sim.fell(ctrl.mj_data), f"call {i}")
                 self.assertEqual(ctrl.policy.kicks, 1)
-                self.assertGreater(kicking, 0.9 * cfg.kick_s / ctrl.cfg.policy_dt)
+                window = cfg.kick_s_near or cfg.kick_s  # this ball lies still
+                self.assertAlmostEqual(kicking * ctrl.cfg.policy_dt, window, delta=0.1 * window)
                 self.assertFalse(ctrl.policy.kicking)  # the walk has the robot again
 
     def lying_getup(self, side="back", **policy):
