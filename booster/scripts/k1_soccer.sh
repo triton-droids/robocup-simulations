@@ -8,6 +8,7 @@
 #   ~/triton/k1_soccer.sh mark            passing: play from where she stands now, with the person 3 m straight ahead.
 #                                         After A, before Y, and again whenever she was moved; unmarked she stays put
 #   options for start and pass: --note "gantry, new battery"   --no-record
+#                               --ball 3|4|5   FIFA size of the ball (default 5, the lab's; the K1's division plays 3 or 4)
 #
 # The robot does not move before X (Custom mode), A (our walk) and Y (chase and kick) on the remote.
 # deploy.py is started only once the camera sends images, YOLO26n is loaded and no emergency stop is on.
@@ -17,6 +18,7 @@ SESSION=k1
 TRITON="$HOME/triton"
 TASK=k1_soccer_bt_ours_v1
 MODEL=hsl-yolo26n-lab-int8
+VISION_PARAMS=k1_vision_lab_int8.yaml  # the one launch_profiles.json gives booster_k1_rl_soccer
 RUNNING='run\.launch\.py|scripts/deploy\.py|ros2 bag record'
 
 die() { echo "[k1_soccer] ERROR: $*" >&2; exit 1; }
@@ -40,21 +42,40 @@ window() {
   tmux send-keys -t "=$SESSION:$1" Enter
 }
 
+# vision_params SIZE FILE: the installed vision settings with this ball's size, written to FILE. A file, because
+# booster_k1_vision reads only its params file: run.launch.py's vision_ball_diameter_m does not reach it.
+vision_params() {
+  local diameter radius share
+  case "$1" in
+    3) diameter=0.19 radius=0.095 ;;
+    4) diameter=0.206 radius=0.103 ;;
+    5) diameter=0.22 radius=0.11 ;;
+    *) die "--ball needs 3, 4 or 5" ;;
+  esac
+  share=$(ros2 pkg prefix --share booster_k1_vision) || die "booster_k1_vision is not installed"
+  sed -E -e "s/^( *ball_diameter_m:).*/\1 $diameter/" -e "s/^( *ball_radius:).*/\1 $radius/" \
+    "$share/config/$VISION_PARAMS" > "$2" || die "cannot write $2"
+  [[ $(grep -cE "^ *(ball_diameter_m: $diameter|ball_radius: $radius)$" "$2") == 2 ]] \
+    || die "no ball size in $share/config/$VISION_PARAMS; nothing was started"
+}
+
 attach() {
   [[ -t 0 && -t 1 ]] || { say "attach with: tmux attach -t $SESSION"; return 0; }
   if [[ -n "${TMUX:-}" ]]; then tmux switch-client -t "=$SESSION"; else tmux attach -t "=$SESSION"; fi
 }
 
 start() {
-  local note="ours_v1, yolo26n" record=true pass=false
+  local note="ours_v1, yolo26n" record=true pass=false ball=5
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --note) [[ $# -ge 2 ]] || die "--note needs a text"; note="$2"; shift 2 ;;
       --no-record) record=false; shift ;;
+      --ball) [[ "${2:-}" =~ ^[345]$ ]] || die "--ball needs 3, 4 or 5"; ball="$2"; shift 2 ;;
       --pass) pass=true; note="passing, $note"; shift ;;
       *) die "unknown option: $1" ;;
     esac
   done
+  note="$note, size $ball ball"
   tmux has-session -t "=$SESSION" 2>/dev/null && die "tmux session $SESSION exists: '$0 attach' or '$0 stop'"
   pgrep -f "$RUNNING" >/dev/null && die "already running: $(pgrep -af "$RUNNING" | head -n 3)"
 
@@ -63,15 +84,18 @@ start() {
   timeout 15 ros2 topic echo --once --field header /boostercamera/head/rgb >/dev/null 2>&1 \
     || die "no image on /boostercamera/head/rgb: restart the robot. Nothing was started."
 
-  local log q
+  local log params q
   log="$TRITON/logs/stack_$(date +%Y%m%d_%H%M%S)_rl_soccer.log"
+  params="${log%.log}_vision.yaml"
   mkdir -p "$TRITON/logs"
+  vision_params "$ball" "$params"
+  say "ball: size $ball ($params)"
   : > "$log"
   printf -v q '%q' "$note"
   if [[ "$record" == true ]]; then
     window record "~/triton/k1_record_all.sh --mode lite --note $q"
   fi
-  window stack "source ~/triton/ros_env.sh && source ~/triton/ros_ws/k1_vision_ws/install/setup.bash && cd ~/triton/ros_ws/embedded && ros2 launch launch/run.launch.py profile:=booster_k1_rl_soccer pass_mode:=$pass 2>&1 | tee -i $(printf %q "$log")"
+  window stack "source ~/triton/ros_env.sh && source ~/triton/ros_ws/k1_vision_ws/install/setup.bash && cd ~/triton/ros_ws/embedded && ros2 launch launch/run.launch.py profile:=booster_k1_rl_soccer pass_mode:=$pass vision_params_file:=$(printf %q "$params") 2>&1 | tee -i $(printf %q "$log")"
 
   say "waiting for the stack (log: $log) ..."
   local ready=false
@@ -129,5 +153,5 @@ case "$cmd" in
   mark) mark ;;
   stop) stop ;;
   attach) attach ;;
-  *) die "usage: $0 [start|pass [--note TEXT] [--no-record] | mark | stop | attach]" ;;
+  *) die "usage: $0 [start|pass [--note TEXT] [--no-record] [--ball 3|4|5] | mark | stop | attach]" ;;
 esac
