@@ -102,6 +102,7 @@ From commits and pull requests, so it may miss work that is not pushed. Correct 
 | Branch | Who | What is in it | State |
 |---|---|---|---|
 | `k1-platform-adapter` | Arcilios | ROS 2 adapter, SDK client, `booster_k1_vision`, `k1_workspace.sh`, `k1_soccer.sh` (one-command start on the K1), recording scripts, submodule `humanoid_universal`. Contains `k1-walk-rough-v1`, `k1-getup`, `k1-deploy-safety`, `k1-kick-passed-ball`, `k1-winter` | **#11 open**; pushed 2027-01-01. The changed parts were built on Humble and their tests run; the new safety stops were tried by fault injection on a simulated K1. The vision changes were replayed on recordings of the K1. Nothing pushed on 2027-01-01 has run on the robot |
+| `docs/k1-sim-to-real-gap` | Arcilios | One file, `docs/k1-sim-to-real-gap.md`: where the kick's training and the real K1 differ, and what to do about it | Pull request to `main` open |
 | `k1-walk-rough-v1` | Parth | Walks and kicks exported as B-Human-format ONNX, robot run log, soccer tasks with our networks | In #11 |
 | `k1-getup` | Yanhao | B-Human's get-up in MuJoCo and as robot task `k1_bhuman_getup` | In #11 |
 | `k1-deploy-safety` | Arcilios | Emergency stop, chase and soccer tasks with safety tests | In #11; conflicts with `main` on its own |
@@ -189,6 +190,7 @@ Newest first, one row per update. Keep the last 30.
 
 | Date | GitHub user | Agent (model) | Branch | What changed |
 |---|---|---|---|---|
+| 2027-01-01 | `Arcilios` | Claude Opus 5.6 (Claude Code) | `docs/k1-sim-to-real-gap` | New `docs/k1-sim-to-real-gap.md` (documentation only) |
 | 2027-01-01 | `Arcilios` | Claude Opus 5.6 (Claude Code) | `k1-platform-adapter` | `booster_k1_vision`: robots seen are published and recorded; a lost ball is looked for on the floor, not at trunk height (replayed on recordings, not run on the robot) |
 | 2027-01-01 | `Arcilios` | Claude Opus 5.6 (Claude Code) | `k1-platform-adapter` | Ball search, kick turn limit, tracker against false jumps, `--ball`, motor guard, stops for NaN, hanging policy, lost state and hot motors (simulation only); first passing on the robot; "gantry" corrected to free standing; `booster_deploy` `02990ff`, `humanoid_universal` `530e683` |
 | 2026-12-31 | `Arcilios` | Claude Opus 5.6 (Claude Code) | `k1-platform-adapter` | `pass_mode`: pass back and forth with a person (simulation only), `k1_soccer.sh pass` and `mark`; test fixes; `humanoid_universal` `3c929b6` |
