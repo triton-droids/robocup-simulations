@@ -11,7 +11,9 @@
 #                               --ball 3|4|5   FIFA size of the ball (default 5, the lab's; the K1's division plays 3 or 4)
 #
 # The robot does not move before X (Custom mode), A (our walk) and Y (chase and kick) on the remote.
-# deploy.py is started only once the camera sends images, YOLO26n is loaded and no emergency stop is on.
+# Nothing is started with a leg motor above 45 C or without the remote; deploy.py only once the camera sends
+# images, YOLO26n is loaded and no emergency stop is on. While it runs, k1_motor_guard.py shows the motor
+# temperatures at the bottom of the screen, and from 50 C says to sit her down.
 set -euo pipefail
 
 SESSION=k1
@@ -29,6 +31,22 @@ ros_env() {
   source "$TRITON/ros_env.sh"
   source "$TRITON/ros_ws/k1_vision_ws/install/setup.bash"  # YOLO26n (booster_k1_vision)
   set -u
+}
+
+# Only a read "false" passes. The type is given: without it echo gives up at once, instead of waiting,
+# when the topic is not discovered yet, and that looked like a pressed emergency stop.
+estop_clear() {
+  local i value
+  for i in 1 2 3; do
+    value=$(timeout 10 ros2 topic echo --once --qos-durability transient_local --qos-reliability reliable \
+      /safety/estop std_msgs/msg/Bool 2>/dev/null | grep -aoiE "data: (true|false)" | head -n 1) || true
+    case "${value,,}" in
+      "data: false") return 0 ;;
+      "data: true") die "the emergency stop is ON; deploy.py not started ('$0 stop' cleans up)" ;;
+    esac
+    say "no emergency stop signal yet (try $i of 3) ..."
+  done
+  die "no emergency stop signal (/safety/estop); deploy.py not started ('$0 stop' cleans up)"
 }
 
 # window NAME COMMAND: an interactive shell, so its output stays readable after the program ends.
@@ -80,6 +98,8 @@ start() {
   pgrep -f "$RUNNING" >/dev/null && die "already running: $(pgrep -af "$RUNNING" | head -n 3)"
 
   ros_env
+  say "checking the motors and the remote ..."
+  timeout 30 python3 "$TRITON/k1_motor_guard.py" check || die "not started, see above"
   say "checking the camera ..."
   timeout 15 ros2 topic echo --once --field header /boostercamera/head/rgb >/dev/null 2>&1 \
     || die "no image on /boostercamera/head/rgb: restart the robot. Nothing was started."
@@ -92,6 +112,7 @@ start() {
   say "ball: size $ball ($params)"
   : > "$log"
   printf -v q '%q' "$note"
+  window motors "source ~/triton/ros_env.sh && python3 ~/triton/k1_motor_guard.py watch ~/triton/logs/motors_$(date +%Y%m%d_%H%M%S).csv $SESSION"
   if [[ "$record" == true ]]; then
     window record "~/triton/k1_record_all.sh --mode lite --note $q"
   fi
@@ -106,8 +127,7 @@ start() {
     sleep 1
   done
   [[ "$ready" == true ]] || die "$MODEL not ready after 90 s; deploy.py not started. See: $log ('$0 stop' cleans up)"
-  timeout 15 ros2 topic echo --once --qos-durability transient_local --qos-reliability reliable /safety/estop 2>/dev/null \
-    | grep -qi "data: false" || die "emergency stop on, or no signal; deploy.py not started ('$0 stop' cleans up)"
+  estop_clear
 
   window policy "source ~/triton/ros_env.sh && source ~/triton/env.sh && python scripts/deploy.py --task $TASK --max-speed 0.2 --max-yaw 0.3 --exit-mode auto --note $q"
   tmux select-window -t "=$SESSION:policy"
@@ -118,8 +138,8 @@ start() {
 
 mark() {
   ros_env
-  timeout 15 ros2 service call /task_bt/mark_pass_spot std_srvs/srv/Trigger | grep -a "success=True" \
-    || die "not marked: is it running with '$0 pass'? She stays where she is"
+  timeout 15 ros2 service call /task_bt/mark_pass_spot std_srvs/srv/Trigger | grep -a "success=" | tee /dev/stderr | grep -qa "success=True" \
+    || die "not marked: '$0 pass' must be running and she must walk by herself (X, then A)"
 }
 
 # end_window NAME PATTERN SECONDS: Ctrl-C in the window, then wait until its program is gone.
@@ -141,6 +161,7 @@ stop() {
   end_window policy 'scripts/deploy\.py' 40
   end_window stack 'run\.launch\.py' 30
   end_window record 'k1_record_all\.sh|ros2 bag record' 60
+  end_window motors 'k1_motor_guard\.py watch' 10
   tmux kill-session -t "=$SESSION"
   say "all stopped. Logs: ~/triton/logs/"
 }
