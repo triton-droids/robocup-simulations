@@ -68,6 +68,7 @@ the branches below).
 |---|---|---|
 | Walk | B-Human's walk and Booster's in simulation; B-Human's has a robot task. Our `walk_rough_v1` ran on the K1 (gantry) in `k1_soccer_bt_ours_v1` without a fall | `main`, `k1-platform-adapter` |
 | Kick | B-Human's kick has a robot task. Ours (`k1_soccer_bt_kick_v1`) hits still balls on the K1 most of the time and touched slowly rolling ones (gantry, `k1_soccer_bt_ours_v1`); some still-ball kicks swing one step early and miss | `k1-platform-adapter` |
+| Pass with a person | Simulation only: `pass_mode` of the behaviour tree (`k1_soccer.sh pass`, then `mark`). Not installed on the K1 | `k1-platform-adapter` |
 | Dribble, then kick | Simulation only; the three separate policies beat the single trained network. Robot task `k1_dribble_v0` exists, not run on the robot | `k1-walk-dribble-kick`, `booster_deploy` `k1-unified` |
 | Get-up | B-Human's networks; rehearsed in simulation, not run on the robot as of its commit | `k1-getup` |
 | Ball and robot detection | YOLO26n, has run on the K1 (CPU). On the K1's NPU it is faster and off by default: see Open problems | `k1-platform-adapter` |
@@ -100,7 +101,7 @@ From commits and pull requests, so it may miss work that is not pushed. Correct 
 
 | Branch | Who | What is in it | State |
 |---|---|---|---|
-| `k1-platform-adapter` | Arcilios | ROS 2 adapter, SDK client, `booster_k1_vision`, `k1_workspace.sh`, `k1_soccer.sh` (one-command start on the K1), recording scripts, submodule `humanoid_universal`. Contains `k1-walk-rough-v1`, `k1-getup`, `k1-deploy-safety`, `k1-kick-passed-ball`, `k1-winter` | **#11 open**; pushed 2026-12-31, the unit tests in `booster/tests` were not run after the last change |
+| `k1-platform-adapter` | Arcilios | ROS 2 adapter, SDK client, `booster_k1_vision`, `k1_workspace.sh`, `k1_soccer.sh` (one-command start on the K1), recording scripts, submodule `humanoid_universal`. Contains `k1-walk-rough-v1`, `k1-getup`, `k1-deploy-safety`, `k1-kick-passed-ball`, `k1-winter` | **#11 open**; pushed 2026-12-31; `booster/tests`, the ROS 2 packages and their tests were run that day (no GPU, no `pinocchio`) |
 | `k1-walk-rough-v1` | Parth | Walks and kicks exported as B-Human-format ONNX, robot run log, soccer tasks with our networks | In #11 |
 | `k1-getup` | Yanhao | B-Human's get-up in MuJoCo and as robot task `k1_bhuman_getup` | In #11 |
 | `k1-deploy-safety` | Arcilios | Emergency stop, chase and soccer tasks with safety tests | In #11; conflicts with `main` on its own |
@@ -137,7 +138,11 @@ branch `fix/k1-clock-step`, newer than its `main`. Commit and push inside the su
   them out of view before the robot chases on the gantry.
 - **Early swing of `K1_kick_rolling_v1` at a still ball:** on the K1 it goes with the walk's phase when
   the kick starts; MuJoCo does not show it. `still_avoid_phase` in `k1_soccer_bt_ours_v1` waits for a
-  better phase, `unseen_s` ends a kick that lost its ball. Neither has run on the robot or in a test yet.
+  better phase, `unseen_s` ends a kick that lost its ball. Both are on the robot, with too few kicks since to tell.
+- **`pass_mode` does not see the person**: it kicks toward a marked place. The robot also walks backward
+  in it, which has not been tried on the robot: gantry first, without a ball.
+- **`colcon test` can pass without running anything**: for several Python packages in
+  `humanoid_universal` it runs 0 tests. Run `pytest` in the package.
 - **Kick code after #9 and #10:** `kick_table.py` and `kick_benchmark.py` were merged by hand.
   The merge commit (`08a37d6`) says neither the tests nor the simulations were run. Run
   `booster/tests`, `kick_table --sim mujoco --ball` with and without `--stance-gate`, and `kick_benchmark` with
@@ -172,6 +177,7 @@ Newest first, one row per update. Keep the last 30.
 
 | Date | GitHub user | Agent (model) | Branch | What changed |
 |---|---|---|---|---|
+| 2026-12-31 | `Arcilios` | Claude Opus 5.6 (Claude Code) | `k1-platform-adapter` | `pass_mode`: pass back and forth with a person (simulation only), `k1_soccer.sh pass` and `mark`; test fixes; `humanoid_universal` `3c929b6` |
 | 2026-12-31 | `Arcilios` | Claude Opus 5.6 (Claude Code) | `k1-platform-adapter` | `booster_k1_vision`: YOLO26n on the NPU (off by default), search near the ball first, depth check; hangs and the caster in Open problems |
 | 2026-12-30 | `Arcilios` | Claude Opus 5.6 (Claude Code) | `k1-platform-adapter` | K1 soccer setup as it runs on the robot, brought into git; kicks at rolling balls; `booster_deploy` `917d389`, `humanoid_universal` `97ec308` |
 | 2026-12-29 | `Arcilios` | Claude Opus 5.6 (Claude Code) | all | Added `AGENTS.md`, `GEMINI.md` and a paragraph in `CLAUDE.md` that point here |
